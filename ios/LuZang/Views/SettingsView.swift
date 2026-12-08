@@ -175,24 +175,31 @@ struct SettingsView: View {
                                 .font(.caption)
                                 .foregroundStyle(.green)
                         } else {
+                            Text("⚠️ \(status.message)")
+                                .font(.caption.weight(.semibold))
+                                .foregroundStyle(.orange)
+                        }
+
+                        DisclosureGroup("💡 本機免費 AI vs 免費 Gemini Key 差異（1 分鐘升級教學）") {
                             VStack(alignment: .leading, spacing: 6) {
-                                Text("⚠️ \(status.message)")
-                                    .font(.caption.weight(.semibold))
-                                    .foregroundStyle(.orange)
-                                Text("建議可至 Google AI Studio 免費申請 Gemini API Key（免綁信用卡），貼上後即可大幅提升社群貼文與多圖分類準確度。")
-                                    .font(.caption)
+                                Text("• **預設本機免費 AI**：免申請、完全離線整理文字（搭配 Apple MapKit ＋ OpenStreetMap ＋ Photon 查店），但無法像多模態 AI 直接「看懂」藝術字／斜拍招牌。")
+                                Text("• **免費 Gemini Key（推薦升級）**：Google AI Studio **免綁信用卡**即可免費領取；填入後可直接**看圖辨識招牌＋即時 Google 搜尋查出電話與地址**。")
+                                Text("申請 3 步驟：① 點下方連結登入 Google → ② 點「Create API key」複製 → ③ 點「切換為 Gemini」貼上並測試連線。")
                                     .foregroundStyle(.secondary)
-                                HStack(spacing: 10) {
-                                    Link("前往免費申請 Gemini Key", destination: URL(string: "https://aistudio.google.com/apikey")!)
+                                HStack(spacing: 12) {
+                                    Link("1. 前往免費申請 Key", destination: URL(string: "https://aistudio.google.com/apikey")!)
                                         .font(.caption.weight(.bold))
-                                    Button("改用 Gemini 填 Key") {
+                                    Button("2. 切換為 Gemini") {
                                         vm.settings.aiProvider = .gemini
                                     }
                                     .font(.caption.weight(.bold))
                                 }
+                                .padding(.top, 2)
                             }
+                            .font(.caption)
                             .padding(.vertical, 4)
                         }
+                        .font(.caption.weight(.semibold))
                     } else {
                         SecureField("API Key（僅存於 iOS Keychain）", text: $aiApiKey)
                         TextField("模型名稱（留空使用預設型號）", text: $vm.settings.aiModel)

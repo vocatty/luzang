@@ -34,27 +34,36 @@ final class LibraryViewModel: ObservableObject {
     }
 
     var filteredItems: [SavedItem] {
-        let q = searchQuery.trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
+        let q = searchQuery.trimmingCharacters(in: .whitespacesAndNewlines)
         return items.filter { item in
             if item.deleted { return false }
             if let cat = selectedCategory, item.category != cat { return false }
             if let city = selectedCity, item.city != city { return false }
             if let colId = selectedCollectionId, !item.collectionIds.contains(colId) { return false }
-            if !q.isEmpty {
-                let text = [
-                    item.title, item.originalName ?? "", item.category,
-                    item.country ?? "", item.city ?? "", item.area ?? "",
-                    item.detailedGuide,
-                    item.placeInfo?.address ?? "",
-                    item.placeInfo?.paymentMethods ?? "",
-                    item.placeInfo?.seasonalNote ?? "",
-                    item.souvenirInfo?.whereToBuy ?? "",
-                    item.souvenirInfo?.paymentMethods ?? "",
-                    item.souvenirInfo?.seasonalNote ?? ""
-                ].joined(separator: " ").lowercased()
-                if !text.contains(q) { return false }
-            }
+            if !q.isEmpty && !matchesSearch(item, query: q) { return false }
             return true
+        }
+    }
+
+    private func matchesSearch(_ item: SavedItem, query q: String) -> Bool {
+        let fields: [String?] = [
+            item.title,
+            item.originalName,
+            item.category,
+            item.country,
+            item.city,
+            item.area,
+            item.detailedGuide,
+            item.placeInfo?.address,
+            item.placeInfo?.paymentMethods,
+            item.placeInfo?.seasonalNote,
+            item.souvenirInfo?.whereToBuy,
+            item.souvenirInfo?.paymentMethods,
+            item.souvenirInfo?.seasonalNote
+        ]
+        return fields.contains { value in
+            guard let value, !value.isEmpty else { return false }
+            return value.localizedCaseInsensitiveContains(q)
         }
     }
 

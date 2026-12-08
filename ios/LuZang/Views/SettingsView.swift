@@ -69,19 +69,32 @@ struct SettingsView: View {
 
                         switch vm.settings.storageProvider {
                         case .googleDrive, .dropbox, .onedrive, .icloud:
-                            VStack(alignment: .leading, spacing: 6) {
+                            VStack(alignment: .leading, spacing: 8) {
+                                if let driveProvider = oauthProvider(for: vm.settings.storageProvider) {
+                                    Button {
+                                        openDriveAppOrWeb(for: driveProvider)
+                                    } label: {
+                                        HStack {
+                                            Text("🌐 開啟 \(vm.settings.storageProvider.displayName) App（查看／建立資料夾）")
+                                                .font(.subheadline.weight(.semibold))
+                                            Spacer()
+                                        }
+                                    }
+                                }
                                 Button {
                                     showFolderPicker = true
                                 } label: {
                                     HStack {
                                         Text(vm.settings.linkedFolderBookmark == nil
-                                             ? "📂 選擇 \(vm.settings.storageProvider.displayName) 資料夾（免 Client ID）"
+                                             ? "📂 透過系統「檔案」連結 \(vm.settings.storageProvider.displayName) 資料夾"
                                              : "✅ 已連結：\(vm.settings.linkedFolderName)（點此更換）")
                                             .font(.subheadline.weight(.semibold))
                                         Spacer()
                                     }
                                 }
-                                Text("選好資料夾後，首次同步會自動建立 \(vm.settings.syncFolderName.isEmpty ? "Collist" : vm.settings.syncFolderName)/library.json 並記憶路徑，之後一鍵即可雙向同步。")
+                                Text(vm.settings.storageProvider == .icloud
+                                     ? "選好資料夾後，首次同步會自動建立 \(vm.settings.syncFolderName.isEmpty ? "Collist" : vm.settings.syncFolderName)/library.json 並記憶路徑。"
+                                     : "提示：若系統選擇器停在「我的 iPhone」，請點左上角「< 瀏覽」→ 選擇「\(vm.settings.storageProvider.displayName)」，再選取或新建資料夾即可雙向同步。")
                                     .font(.caption2)
                                     .foregroundStyle(.secondary)
                                 if vm.settings.linkedFolderBookmark != nil {
@@ -342,6 +355,15 @@ struct SettingsView: View {
             } message: {
                 Text("若不想申請 OAuth Client ID，可直接點「透過檔案 App 選取」，只要手機有裝 Drive App 即可雙向同步。")
             }
+        }
+    }
+
+    private func oauthProvider(for kind: StorageProviderKind) -> OAuthDriveProvider? {
+        switch kind {
+        case .googleDrive: return .googleDrive
+        case .dropbox: return .dropbox
+        case .onedrive: return .onedrive
+        default: return nil
         }
     }
 

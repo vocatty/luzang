@@ -590,8 +590,13 @@ final class LibraryViewModel: ObservableObject {
     }
 
     func handleIncomingURL(_ url: URL) async {
-        guard url.scheme?.lowercased() == "luzang",
-              url.host?.lowercased() == "share",
+        guard url.scheme?.lowercased() == "luzang" else { return }
+        let host = url.host?.lowercased()
+        if host == "ingest" {
+            await ingestPendingSharesFromExtension()
+            return
+        }
+        guard host == "share",
               let comps = URLComponents(url: url, resolvingAgainstBaseURL: false) else {
             return
         }

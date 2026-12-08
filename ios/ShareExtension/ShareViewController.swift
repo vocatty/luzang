@@ -184,7 +184,12 @@ final class ShareViewController: UIViewController {
                 }
                 let pendingFiles = (try? FileManager.default.contentsOfDirectory(at: inboxDir, includingPropertiesForKeys: nil))?
                     .filter { $0.pathExtension == "json" }.count ?? 1
-                self.finish(with: "✅ 已成功轉存至旅藏！（待整理 \(pendingFiles) 筆）\n可繼續瀏覽，打開旅藏後將在背景自動 AI 分類。")
+                if let appURL = URL(string: "luzang://ingest") {
+                    self.openMainApp(url: appURL)
+                    self.finish(with: "✅ 已轉存（待整理 \(pendingFiles) 筆），正在開啟旅藏...", delay: 0.45)
+                } else {
+                    self.finish(with: "✅ 已成功轉存至旅藏！（待整理 \(pendingFiles) 筆）\n可繼續瀏覽，打開旅藏後將在背景自動 AI 分類。")
+                }
             } else {
                 self.openMainAppFallback(url: capturedURL, text: textJoined)
             }
@@ -192,6 +197,25 @@ final class ShareViewController: UIViewController {
     }
 
     private func openMainAppFallback(url: String?, text: String) {
+        var comps = URLComponents()
+        comps.scheme = "luzang"
+        comps.host = "share"
+        var queryItems: [URLQueryItem] = []
+        if let url, !url.isEmpty {
+            queryItems.append(URLQueryItem(name: "url", value: url))
+        }
+        let cleanText = text.trimmingCharacters(in: .whitespacesAndNewlines)
+        if !cleanText.isEmpty {
+            queryItems.append(URLQueryItem(name: "text", value: String(cleanText.prefix(2800))))
+        }
+        comps.queryItems = queryItems
+
+        if let shareURL = comps.url, shareURL.absoluteString.count <= 6000 {
+            openMainApp(url: shareURL)
+            finish(with: "✅ 正在開啟旅藏進行 AI 整理...", delay: 0.45)
+            return
+        }
+
         let payload: [String: Any] = [
             "id": UUID().uuidString,
             "url": url as Any,
@@ -202,7 +226,24 @@ final class ShareViewController: UIViewController {
         if let data = try? JSONSerialization.data(withJSONObject: payload) {
             UIPasteboard.general.string = pasteboardPrefix + data.base64EncodedString()
         }
-        finish(with: "✅ 已成功轉存至旅藏！\n切回旅藏 App 後（若詢問貼上請點允許）將自動 AI 分類。")
+        if let appURL = URL(string: "luzang://ingest") {
+            openMainApp(url: appURL)
+            finish(with: "✅ 已寫入剪貼簿，正在開啟旅藏...", delay: 0.45)
+        } else {
+            finish(with: "✅ 已成功轉存至旅藏！\n切回旅藏 App 後（若詢問貼上請點允許）將自動 AI 分類。")
+        }
+    }
+
+    private func openMainApp(url: URL) {
+        var responder: UIResponder? = self
+        let selector = sel_registerName("openURL:")
+        while let current = responder {
+            if current.responds(to: selector) {
+                current.perform(selector, with: url)
+                return
+            }
+            responder = current.next
+        }
     }
 
     private func extractKeyframes(from videoURL: URL, maxFrames: Int) -> [Data] {
@@ -226,11 +267,11 @@ final class ShareViewController: UIViewController {
         return results
     }
 
-    private func finish(with message: String) {
+    private func finish(with message: String, delay: TimeInterval = 1.2) {
         spinner.stopAnimating()
         spinner.isHidden = true
         statusLabel.text = message
-        DispatchQueue.main.asyncAfter(deadline: .now() + 1.2) {
+        DispatchQueue.main.asyncAfter(deadline: .now() + delay) {
             self.extensionContext?.completeRequest(returningItems: nil, completionHandler: nil)
         }
     }

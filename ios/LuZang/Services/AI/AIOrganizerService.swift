@@ -171,6 +171,89 @@ actor AIOrganizerService {
         return texts.joined(separator: "\n---\n")
     }
 
+    nonisolated static func testAIConnection(
+        provider: AIProviderKind,
+        apiKey: String,
+        model: String,
+        customBaseUrl: String
+    ) async -> (ok: Bool, message: String) {
+        let key = apiKey.trimmingCharacters(in: .whitespacesAndNewlines)
+        if provider != .custom && key.isEmpty {
+            return (false, "請先填入 API Key")
+        }
+        do {
+            switch provider {
+            case .onDeviceFree:
+                let st = appleIntelligenceStatus()
+                return (st.available, st.message)
+            case .gemini:
+                let m = model.isEmpty ? "gemini-3.6-flash" : model
+                guard let endpoint = URL(string: "https://generativelanguage.googleapis.com/v1beta/models/\(m):generateContent") else {
+                    return (false, "模型名稱格式無效")
+                }
+                var req = URLRequest(url: endpoint)
+                req.httpMethod = "POST"
+                req.timeoutInterval = 12
+                req.setValue("application/json", forHTTPHeaderField: "Content-Type")
+                req.setValue(key, forHTTPHeaderField: "x-goog-api-key")
+                let body: [String: Any] = ["contents": [["role": "user", "parts": [["text": "Reply OK"]]]]]
+                req.httpBody = try JSONSerialization.data(withJSONObject: body)
+                let (data, resp) = try await URLSession.shared.data(for: req)
+                let code = (resp as? HTTPURLResponse)?.statusCode ?? 0
+                if (200..<300).contains(code) {
+                    return (true, "Gemini 連線測試成功（模型：\(m)）")
+                }
+                let errText = String(data: data, encoding: .utf8) ?? "HTTP \(code)"
+                return (false, "連線失敗（HTTP \(code)）：\(String(errText.prefix(100)))")
+
+            case .openai, .custom:
+                let base = (provider == .custom && !customBaseUrl.isEmpty ? customBaseUrl : "https://api.openai.com/v1")
+                    .trimmingCharacters(in: CharacterSet(charactersIn: "/"))
+                let m = model.isEmpty ? "gpt-4o-mini" : model
+                guard let endpoint = URL(string: "\(base)/chat/completions") else {
+                    return (false, "端點 URL 格式無效")
+                }
+                var req = URLRequest(url: endpoint)
+                req.httpMethod = "POST"
+                req.timeoutInterval = 12
+                req.setValue("application/json", forHTTPHeaderField: "Content-Type")
+                if !key.isEmpty { req.setValue("Bearer \(key)", forHTTPHeaderField: "Authorization") }
+                let body: [String: Any] = ["model": m, "messages": [["role": "user", "content": "Reply OK"]], "max_tokens": 8]
+                req.httpBody = try JSONSerialization.data(withJSONObject: body)
+                let (data, resp) = try await URLSession.shared.data(for: req)
+                let code = (resp as? HTTPURLResponse)?.statusCode ?? 0
+                if (200..<300).contains(code) {
+                    return (true, "\(provider.displayName) 連線測試成功（模型：\(m)）")
+                }
+                let errText = String(data: data, encoding: .utf8) ?? "HTTP \(code)"
+                return (false, "連線失敗（HTTP \(code)）：\(String(errText.prefix(100)))")
+
+            case .claude:
+                let m = model.isEmpty ? "claude-3-5-haiku-latest" : model
+                guard let endpoint = URL(string: "https://api.anthropic.com/v1/messages") else {
+                    return (false, "端點 URL 格式無效")
+                }
+                var req = URLRequest(url: endpoint)
+                req.httpMethod = "POST"
+                req.timeoutInterval = 12
+                req.setValue("application/json", forHTTPHeaderField: "Content-Type")
+                req.setValue(key, forHTTPHeaderField: "x-api-key")
+                req.setValue("2023-06-01", forHTTPHeaderField: "anthropic-version")
+                let body: [String: Any] = ["model": m, "max_tokens": 8, "messages": [["role": "user", "content": "Reply OK"]]]
+                req.httpBody = try JSONSerialization.data(withJSONObject: body)
+                let (data, resp) = try await URLSession.shared.data(for: req)
+                let code = (resp as? HTTPURLResponse)?.statusCode ?? 0
+                if (200..<300).contains(code) {
+                    return (true, "Claude 連線測試成功（模型：\(m)）")
+                }
+                let errText = String(data: data, encoding: .utf8) ?? "HTTP \(code)"
+                return (false, "連線失敗（HTTP \(code)）：\(String(errText.prefix(100)))")
+            }
+        } catch {
+            return (false, "連線發生錯誤：\(error.localizedDescription)")
+        }
+    }
+
     nonisolated static func appleIntelligenceStatus() -> (available: Bool, message: String) {
         #if canImport(FoundationModels)
         if #available(iOS 26.0, *) {

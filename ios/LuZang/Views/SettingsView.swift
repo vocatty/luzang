@@ -12,6 +12,8 @@ struct SettingsView: View {
     @State private var aiApiKey: String = ""
 
     @State private var isSigningInOAuth = false
+    @State private var isTestingAI = false
+    @State private var aiTestResult: (ok: Bool, message: String)? = nil
     @State private var showFileImporter = false
     @State private var showFileExporter = false
     @State private var exportDoc: LuZangJSONDocument?
@@ -167,6 +169,35 @@ struct SettingsView: View {
                             TextField("OpenAI 相容端點 Base URL", text: $vm.settings.customAIBaseUrl)
                                 .keyboardType(.URL)
                                 .textInputAutocapitalization(.never)
+                        }
+                        Button {
+                            saveAllSecrets()
+                            aiTestResult = nil
+                            isTestingAI = true
+                            Task {
+                                let res = await AIOrganizerService.testAIConnection(
+                                    provider: vm.settings.aiProvider,
+                                    apiKey: aiApiKey,
+                                    model: vm.settings.aiModel,
+                                    customBaseUrl: vm.settings.customAIBaseUrl
+                                )
+                                aiTestResult = res
+                                isTestingAI = false
+                                vm.showToast(res.message)
+                            }
+                        } label: {
+                            HStack {
+                                Text(isTestingAI ? "測試連線中..." : "⚡ 儲存並測試 AI 連線")
+                                Spacer()
+                                if isTestingAI { ProgressView() }
+                            }
+                        }
+                        .disabled(isTestingAI)
+
+                        if let aiTestResult {
+                            Text(aiTestResult.ok ? "✅ \(aiTestResult.message)" : "❌ \(aiTestResult.message)")
+                                .font(.caption)
+                                .foregroundStyle(aiTestResult.ok ? .green : .red)
                         }
                     }
                 } header: {

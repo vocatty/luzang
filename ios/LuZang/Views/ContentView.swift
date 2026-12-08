@@ -316,9 +316,12 @@ struct ContentView: View {
                     if vm.queuePendingCount > 0 || vm.isProcessing {
                         VStack(alignment: .leading, spacing: 6) {
                             HStack {
-                                Text("⏳ AI 背景整理分類中")
+                                Text("⏳ AI 處理整理中")
                                     .font(.subheadline.weight(.bold))
                                 Spacer()
+                                Text("\(Int(min(100, max(5, vm.aiProgressValue * 100))))%")
+                                    .font(.caption.weight(.bold).monospacedDigit())
+                                    .foregroundStyle(Color.accentColor)
                                 if vm.queuePendingCount > 0 {
                                     Text("待處理 \(vm.queuePendingCount) 筆")
                                         .font(.caption.weight(.bold))
@@ -329,18 +332,18 @@ struct ContentView: View {
                                         .clipShape(Capsule())
                                 }
                             }
-                            if vm.queueTotalCount > 0 {
-                                ProgressView(
-                                    value: Double(vm.queueCompletedCount),
-                                    total: Double(max(1, vm.queueTotalCount))
-                                )
-                                .tint(Color.accentColor)
-                                Text("已完成 \(vm.queueCompletedCount) / \(vm.queueTotalCount) 筆，可繼續瀏覽其他卡片")
-                                    .font(.caption)
-                                    .foregroundStyle(.secondary)
-                            } else {
-                                ProgressView()
-                            }
+                            ProgressView(
+                                value: min(1.0, max(0.05, vm.aiProgressValue)),
+                                total: 1.0
+                            )
+                            .tint(Color.accentColor)
+                            .animation(.easeInOut(duration: 0.3), value: vm.aiProgressValue)
+
+                            Text(vm.aiProgressStage.isEmpty
+                                 ? (vm.queueTotalCount > 0 ? "已完成 \(vm.queueCompletedCount) / \(vm.queueTotalCount) 筆，可繼續瀏覽其他卡片" : "正在分析內容與補齊店家資訊...")
+                                 : vm.aiProgressStage)
+                                .font(.caption)
+                                .foregroundStyle(.secondary)
                         }
                         .padding(12)
                         .background(Color(.secondarySystemBackground), in: RoundedRectangle(cornerRadius: 14))

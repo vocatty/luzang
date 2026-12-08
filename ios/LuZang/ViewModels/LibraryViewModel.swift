@@ -42,6 +42,8 @@ final class LibraryViewModel: ObservableObject {
     @Published var queuePendingCount: Int = 0
     @Published var queueTotalCount: Int = 0
     @Published var queueCompletedCount: Int = 0
+    @Published var aiProgressValue: Double = 0.0
+    @Published var aiProgressStage: String = ""
     @Published var toastMessage: String? = nil
     @Published var pendingClipboardURL: String? = nil
     @Published var pendingScreenshotsCount: Int = 0
@@ -496,6 +498,27 @@ final class LibraryViewModel: ObservableObject {
 
             while !pendingQueue.isEmpty {
                 let task = pendingQueue.removeFirst()
+                let total = max(1, queueTotalCount)
+                let baseRatio = Double(queueCompletedCount) / Double(total)
+                let slice = 1.0 / Double(total)
+                aiProgressValue = max(0.08, baseRatio + slice * 0.15)
+                aiProgressStage = "正在讀取來源文字、OCR 與語音內容..."
+
+                let stageTicker = Task { @MainActor in
+                    try? await Task.sleep(nanoseconds: 1_200_000_000)
+                    guard !Task.isCancelled else { return }
+                    if self.aiProgressValue < baseRatio + slice * 0.55 {
+                        self.aiProgressValue = baseRatio + slice * 0.55
+                        self.aiProgressStage = "AI 整理分類與拆解店家資訊中..."
+                    }
+                    try? await Task.sleep(nanoseconds: 1_600_000_000)
+                    guard !Task.isCancelled else { return }
+                    if self.aiProgressValue < baseRatio + slice * 0.85 {
+                        self.aiProgressValue = baseRatio + slice * 0.85
+                        self.aiProgressStage = "正透過 MapKit / OpenStreetMap / Photon 交叉驗證地址與電話..."
+                    }
+                }
+
                 let organizedList = await aiService.organizeAll(
                     url: task.url,
                     pastedText: task.text,
@@ -504,6 +527,7 @@ final class LibraryViewModel: ObservableObject {
                     collectionIds: task.collectionIds,
                     settings: settings
                 )
+                stageTicker.cancel()
                 if let videoURL = task.videoFileURL {
                     try? FileManager.default.removeItem(at: videoURL)
                 }
@@ -522,12 +546,16 @@ final class LibraryViewModel: ObservableObject {
                 saveToDisk()
                 queueCompletedCount += 1
                 queuePendingCount = max(0, queuePendingCount - 1)
+                aiProgressValue = min(1.0, Double(queueCompletedCount) / Double(total))
+                aiProgressStage = "已完成 \(queueCompletedCount) / \(total) 筆"
             }
 
             isQueueRunning = false
             isProcessing = false
             queueTotalCount = 0
             queueCompletedCount = 0
+            aiProgressValue = 0.0
+            aiProgressStage = ""
 
             if bgTaskId != .invalid {
                 UIApplication.shared.endBackgroundTask(bgTaskId)
@@ -547,7 +575,13 @@ final class LibraryViewModel: ObservableObject {
 
     func supplement(item: SavedItem, additionalText: String?, additionalImages: [Data]) async {
         isProcessing = true
-        defer { isProcessing = false }
+        aiProgressValue = 0.25
+        aiProgressStage = "正在補件辨識文字與重整資料..."
+        defer {
+            isProcessing = false
+            aiProgressValue = 0.0
+            aiProgressStage = ""
+        }
 
         let mergedText = [item.rawArchiveText, additionalText].compactMap { $0 }.filter { !$0.isEmpty }.joined(separator: "\n\n")
         var rebuilt = await aiService.organize(

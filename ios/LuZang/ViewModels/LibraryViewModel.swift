@@ -6,7 +6,16 @@ private struct PendingIngestTask {
     let url: String?
     let text: String?
     let imagesData: [Data]
+    let videoFileURL: URL?
     let collectionIds: [String]
+
+    init(url: String?, text: String?, imagesData: [Data], videoFileURL: URL? = nil, collectionIds: [String]) {
+        self.url = url
+        self.text = text
+        self.imagesData = imagesData
+        self.videoFileURL = videoFileURL
+        self.collectionIds = collectionIds
+    }
 }
 
 @MainActor
@@ -307,8 +316,15 @@ final class LibraryViewModel: ObservableObject {
                         }
                         try? FileManager.default.removeItem(at: imgURL)
                     }
+                    var videoURL: URL?
+                    if let videoName = payload.videoFileName, !videoName.isEmpty {
+                        let candidate = inboxDir.appendingPathComponent(videoName)
+                        if FileManager.default.fileExists(atPath: candidate.path) {
+                            videoURL = candidate
+                        }
+                    }
                     try? FileManager.default.removeItem(at: file)
-                    tasks.append(PendingIngestTask(url: payload.url, text: payload.text, imagesData: imgDatas, collectionIds: []))
+                    tasks.append(PendingIngestTask(url: payload.url, text: payload.text, imagesData: imgDatas, videoFileURL: videoURL, collectionIds: []))
                 }
             }
         }
@@ -353,9 +369,13 @@ final class LibraryViewModel: ObservableObject {
                     url: task.url,
                     pastedText: task.text,
                     imagesData: task.imagesData,
+                    videoFileURL: task.videoFileURL,
                     collectionIds: task.collectionIds,
                     settings: settings
                 )
+                if let videoURL = task.videoFileURL {
+                    try? FileManager.default.removeItem(at: videoURL)
+                }
                 ensureCategoryRegistered(organized.category)
                 let dedup = DeduplicationService.insertOrDeduplicate(existing: items, incoming: organized)
                 items = dedup.items

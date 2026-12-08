@@ -61,6 +61,7 @@ final class ShareViewController: UIViewController {
         var capturedURL: String?
         var capturedTexts: [String] = []
         var savedImageFiles: [String] = []
+        var savedVideoFile: String?
         let lock = NSLock()
 
         for extItem in items {
@@ -133,6 +134,20 @@ final class ShareViewController: UIViewController {
                                 lock.unlock()
                             }
                         }
+                        if let attrs = try? FileManager.default.attributesOfItem(atPath: tempURL.path),
+                           let fileSize = attrs[.size] as? Int64,
+                           fileSize > 0, fileSize <= 25 * 1024 * 1024 {
+                            let ext = tempURL.pathExtension.isEmpty ? "mp4" : tempURL.pathExtension
+                            let videoName = "\(UUID().uuidString).\(ext)"
+                            let videoDest = inboxDir.appendingPathComponent(videoName)
+                            if (try? FileManager.default.copyItem(at: tempURL, to: videoDest)) != nil {
+                                lock.lock()
+                                if savedVideoFile == nil {
+                                    savedVideoFile = videoName
+                                }
+                                lock.unlock()
+                            }
+                        }
                     }
                 } else if provider.hasItemConformingToTypeIdentifier(UTType.plainText.identifier) {
                     group.enter()
@@ -160,6 +175,7 @@ final class ShareViewController: UIViewController {
                     "url": capturedURL as Any,
                     "text": textJoined,
                     "imageFileNames": savedImageFiles,
+                    "videoFileName": savedVideoFile as Any,
                     "createdAt": ISO8601DateFormatter().string(from: Date())
                 ]
                 if let jsonData = try? JSONSerialization.data(withJSONObject: payload, options: [.prettyPrinted]) {

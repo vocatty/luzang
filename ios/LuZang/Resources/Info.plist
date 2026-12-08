@@ -44,6 +44,8 @@
 	<string>旅藏需要讀取您的目前位置，以便在首頁顯示距離最近的收藏店家與景點。</string>
 	<key>NSPhotoLibraryUsageDescription</key>
 	<string>旅藏需要讀取您選取的旅遊照片或截圖，以便原樣封存並透過本機 OCR 自動分類整理。</string>
+	<key>NSSpeechRecognitionUsageDescription</key>
+	<string>旅藏需要語音辨識權限，以便自動將分享短影音中的說話內容轉成文字，擷取店名與地址資訊。</string>
 	<key>UILaunchScreen</key>
 	<dict/>
 	<key>UISupportedInterfaceOrientations</key>

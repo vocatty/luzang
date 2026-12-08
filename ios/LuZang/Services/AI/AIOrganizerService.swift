@@ -1,6 +1,8 @@
+import AVFoundation
 import Foundation
 import MapKit
 import NaturalLanguage
+import Speech
 import UIKit
 import Vision
 
@@ -29,6 +31,7 @@ actor AIOrganizerService {
         url: String?,
         pastedText: String?,
         imagesData: [Data],
+        videoFileURL: URL? = nil,
         collectionIds: [String],
         settings: AppSettings
     ) async -> SavedItem {
@@ -61,10 +64,57 @@ actor AIOrganizerService {
             return await enrichWithMapKit(relayItem)
         }
 
-        // 3. 本機直接讀取截圖 OCR（繁中／日／英／韓與多國語言）+ 抓取公開網頁摘要與封面圖
-        let ocrText = await runVisionOCR(imagesData: imagesData)
+        // 3. 本機直接讀取截圖 OCR（繁中／日／英／韓與多國語言）+ 抓取公開網頁摘要、短影音關鍵影格 OCR 與語音轉文字
+        var ocrImagesData = imagesData
         let webMeta = await fetchLightweightWebMetadata(url: url)
         let platform = detectPlatform(url: url, hasImages: !imagesData.isEmpty)
+
+        var tempDownloadedVideoURL: URL?
+        defer {
+            if let tempDownloadedVideoURL {
+                try? FileManager.default.removeItem(at: tempDownloadedVideoURL)
+            }
+        }
+        let activeVideoURL: URL?
+        if let videoFileURL {
+            activeVideoURL = videoFileURL
+        } else if let remoteVideoUrl = webMeta.videoUrl,
+                  let downloaded = await downloadTemporaryShortVideo(from: remoteVideoUrl) {
+            tempDownloadedVideoURL = downloaded
+            activeVideoURL = downloaded
+        } else {
+            activeVideoURL = nil
+        }
+
+        if let activeVideoURL {
+            if ocrImagesData.isEmpty {
+                let keyframes = extractKeyframesFromVideo(at: activeVideoURL, maxFrames: 3)
+                if !keyframes.isEmpty {
+                    ocrImagesData = keyframes
+                    for (idx, frameData) in keyframes.enumerated() {
+                        let compressed = compressJPEG(frameData)
+                        let b64 = compressed.base64EncodedString()
+                        archivedImages.append(
+                            ArchivedImage(
+                                fileName: "video_frame_\(UUID().uuidString.prefix(8))_\(idx).jpg",
+                                mimeType: "image/jpeg",
+                                dataUrl: "data:image/jpeg;base64,\(b64)",
+                                caption: "短影音關鍵影格（自動擷取）"
+                            )
+                        )
+                    }
+                }
+            }
+        }
+
+        let ocrText = await runVisionOCR(imagesData: ocrImagesData)
+        var speechTranscript = ""
+        if let activeVideoURL {
+            let hasCaptions = (webMeta.description ?? "").contains("【影片字幕重點】")
+            if !hasCaptions {
+                speechTranscript = await transcribeVideoSpeech(from: activeVideoURL)
+            }
+        }
 
         if archivedImages.isEmpty, let ogImgUrl = webMeta.imageUrl,
            let imgURL = URL(string: ogImgUrl),
@@ -89,6 +139,9 @@ actor AIOrganizerService {
         }
         if let title = webMeta.title, !title.isEmpty { evidenceParts.append("【來源標題】\(title)") }
         if let desc = webMeta.description, !desc.isEmpty { evidenceParts.append("【網頁摘要】\(desc)") }
+        if !speechTranscript.isEmpty {
+            evidenceParts.append("【影片語音逐字稿】\n\(speechTranscript)")
+        }
         if let pasted = pastedText?.trimmingCharacters(in: .whitespacesAndNewlines), !pasted.isEmpty {
             let prioritized = prioritizeAuthorLines(in: pasted, author: webMeta.author)
             evidenceParts.append("【貼上內文／留言】\n\(prioritized)")
@@ -540,26 +593,38 @@ actor AIOrganizerService {
         return try? JSONDecoder().decode(Wrapper.self, from: data).item
     }
 
-    private func fetchLightweightWebMetadata(url: String?) async -> (title: String?, description: String?, imageUrl: String?, author: String?, incomplete: Bool) {
-        guard let raw = url, let parsed = URL(string: raw) else { return (nil, nil, nil, nil, false) }
+    private func fetchLightweightWebMetadata(url: String?) async -> (title: String?, description: String?, imageUrl: String?, videoUrl: String?, author: String?, incomplete: Bool) {
+        guard let raw = url, let parsed = URL(string: raw) else { return (nil, nil, nil, nil, nil, false) }
         var req = URLRequest(url: parsed)
         req.timeoutInterval = 8
         req.setValue("Mozilla/5.0 (iPhone; CPU iPhone OS 18_0 like Mac OS X) AppleWebKit/605.1.15", forHTTPHeaderField: "User-Agent")
         guard let (data, resp) = try? await URLSession.shared.data(for: req),
               (resp as? HTTPURLResponse)?.statusCode == 200,
               let html = String(data: data, encoding: .utf8) ?? String(data: data, encoding: .unicode) else {
-            return (nil, nil, nil, extractAuthorFromURL(parsed), true)
+            return (nil, nil, nil, nil, extractAuthorFromURL(parsed), true)
         }
+        let jsonLD = extractJSONLDMetadata(in: html)
         let rawTitle = extractMetaContent(in: html, property: "og:title")
+            ?? jsonLD.name
             ?? firstRegexMatch(in: html, pattern: #"<title[^>]*>([^<]+)</title>"#)
         let rawDesc = extractMetaContent(in: html, property: "og:description")
             ?? extractMetaContent(in: html, name: "description")
+            ?? jsonLD.description
         let rawImage = extractMetaContent(in: html, property: "og:image")
+        let rawVideo = extractMetaContent(in: html, property: "og:video:secure_url")
+            ?? extractMetaContent(in: html, property: "og:video:url")
+            ?? extractMetaContent(in: html, property: "og:video")
+            ?? jsonLD.contentUrl
+            ?? firstRegexMatch(in: html, pattern: #"<video[^>]+src=["']([^"']+\.mp4[^"']*)["']"#)
 
         let title = rawTitle.map { decodeHTMLEntities($0) }
         var desc = rawDesc.map { decodeHTMLEntities($0) }
+        if let extraLD = jsonLD.extraText, !extraLD.isEmpty {
+            desc = [desc, extraLD].compactMap { $0 }.joined(separator: "\n")
+        }
         let imageUrl = rawImage.map { decodeHTMLEntities($0) }
-        let author = extractAuthorFromURL(parsed) ?? extractAuthorFromTitle(title)
+        let videoUrl = rawVideo.map { decodeHTMLEntities($0) }
+        let author = extractAuthorFromURL(parsed) ?? jsonLD.author ?? extractAuthorFromTitle(title)
 
         let host = parsed.host?.lowercased() ?? ""
         let isRestricted = ["instagram.com", "threads.net", "threads.com", "tiktok.com", "facebook.com", "fb.watch", "x.com", "twitter.com", "xiaohongshu.com", "xhslink.com"].contains { host.contains($0) }
@@ -574,7 +639,156 @@ actor AIOrganizerService {
                 desc = [desc, bodyExcerpt].compactMap { $0 }.joined(separator: "\n")
             }
         }
-        return (title, desc, imageUrl, author, isRestricted && (desc?.count ?? 0) < 80)
+        return (title, desc, imageUrl, videoUrl, author, isRestricted && (desc?.count ?? 0) < 80)
+    }
+
+    private func extractJSONLDMetadata(in html: String) -> (name: String?, description: String?, contentUrl: String?, author: String?, extraText: String?) {
+        guard let regex = try? NSRegularExpression(pattern: #"<script[^>]+type=["']application/ld\+json["'][^>]*>([\s\S]*?)</script>"#, options: [.caseInsensitive]) else {
+            return (nil, nil, nil, nil, nil)
+        }
+        let range = NSRange(html.startIndex..., in: html)
+        var name: String?
+        var description: String?
+        var contentUrl: String?
+        var author: String?
+        var extras: [String] = []
+
+        func inspect(_ obj: Any) {
+            if let arr = obj as? [Any] {
+                for item in arr { inspect(item) }
+                return
+            }
+            guard let dict = obj as? [String: Any] else { return }
+            if name == nil, let v = dict["name"] as? String, !v.isEmpty { name = v }
+            if description == nil, let v = dict["description"] as? String, !v.isEmpty { description = v }
+            if let v = dict["caption"] as? String, !v.isEmpty, v != description { extras.append(v) }
+            if let v = dict["transcript"] as? String, !v.isEmpty { extras.append("【影片逐字稿】\(v)") }
+            if contentUrl == nil, let v = dict["contentUrl"] as? String, v.hasPrefix("http") { contentUrl = v }
+            if author == nil {
+                if let a = dict["author"] as? [String: Any], let n = a["name"] as? String, !n.isEmpty {
+                    author = n
+                } else if let a = dict["author"] as? String, !a.isEmpty {
+                    author = a
+                }
+            }
+            if let loc = dict["locationCreated"] as? [String: Any], let n = loc["name"] as? String, !n.isEmpty {
+                extras.append("【拍攝地點】\(n)")
+            }
+            if let graph = dict["@graph"] { inspect(graph) }
+        }
+
+        for match in regex.matches(in: html, range: range).prefix(6) where match.numberOfRanges > 1 {
+            guard let r = Range(match.range(at: 1), in: html) else { continue }
+            let rawJson = String(html[r]).trimmingCharacters(in: .whitespacesAndNewlines)
+            if let data = rawJson.data(using: .utf8),
+               let obj = try? JSONSerialization.jsonObject(with: data) {
+                inspect(obj)
+            }
+        }
+        let extraText = extras.isEmpty ? nil : String(extras.joined(separator: "\n").prefix(1200))
+        return (name, description, contentUrl, author, extraText)
+    }
+
+    private func downloadTemporaryShortVideo(from urlString: String) async -> URL? {
+        guard let url = URL(string: urlString) else { return nil }
+        var req = URLRequest(url: url)
+        req.timeoutInterval = 12
+        req.setValue("Mozilla/5.0 (iPhone; CPU iPhone OS 18_0 like Mac OS X) AppleWebKit/605.1.15", forHTTPHeaderField: "User-Agent")
+        guard let (data, resp) = try? await URLSession.shared.data(for: req),
+              (resp as? HTTPURLResponse)?.statusCode == 200,
+              !data.isEmpty, data.count <= 14 * 1024 * 1024 else {
+            return nil
+        }
+        let mime = (resp as? HTTPURLResponse)?.mimeType?.lowercased() ?? ""
+        if !mime.isEmpty && !mime.contains("video") && !mime.contains("octet-stream") && !urlString.lowercased().contains(".mp4") {
+            return nil
+        }
+        let tempURL = FileManager.default.temporaryDirectory.appendingPathComponent("luzang_sv_\(UUID().uuidString).mp4")
+        guard (try? data.write(to: tempURL)) != nil else { return nil }
+        return tempURL
+    }
+
+    private func extractKeyframesFromVideo(at videoURL: URL, maxFrames: Int) -> [Data] {
+        let asset = AVURLAsset(url: videoURL)
+        let duration = CMTimeGetSeconds(asset.duration)
+        guard duration.isFinite, duration > 0 else { return [] }
+        let generator = AVAssetImageGenerator(asset: asset)
+        generator.appliesPreferredTrackTransform = true
+        generator.maximumSize = CGSize(width: 1280, height: 1280)
+
+        var frames: [Data] = []
+        let count = max(1, maxFrames)
+        for idx in 0..<count {
+            let ratio = count == 1 ? 0.25 : (Double(idx) + 0.5) / Double(count)
+            let time = CMTime(seconds: duration * ratio, preferredTimescale: 600)
+            if let cgImg = try? generator.copyCGImage(at: time, actualTime: nil),
+               let data = UIImage(cgImage: cgImg).jpegData(compressionQuality: 0.78) {
+                frames.append(data)
+            }
+        }
+        return frames
+    }
+
+    private func transcribeVideoSpeech(from videoURL: URL) async -> String {
+        let currentStatus = SFSpeechRecognizer.authorizationStatus()
+        let authorized: Bool
+        if currentStatus == .authorized {
+            authorized = true
+        } else if currentStatus == .notDetermined {
+            authorized = await withCheckedContinuation { cont in
+                SFSpeechRecognizer.requestAuthorization { status in
+                    cont.resume(returning: status == .authorized)
+                }
+            }
+        } else {
+            authorized = false
+        }
+        guard authorized else { return "" }
+
+        let candidateLocales: [Locale] = [
+            Locale.current,
+            Locale(identifier: "zh-TW"),
+            Locale(identifier: "ja-JP"),
+            Locale(identifier: "en-US")
+        ]
+        var chosenRecognizer: SFSpeechRecognizer?
+        for loc in candidateLocales {
+            if let rec = SFSpeechRecognizer(locale: loc), rec.isAvailable {
+                chosenRecognizer = rec
+                break
+            }
+        }
+        guard let recognizer = chosenRecognizer else { return "" }
+
+        let request = SFSpeechURLRecognitionRequest(url: videoURL)
+        request.shouldReportPartialResults = false
+
+        return await withCheckedContinuation { cont in
+            let lock = NSLock()
+            var finished = false
+            var task: SFSpeechRecognitionTask?
+
+            func finishOnce(_ text: String) {
+                lock.lock()
+                defer { lock.unlock() }
+                guard !finished else { return }
+                finished = true
+                cont.resume(returning: text)
+            }
+
+            task = recognizer.recognitionTask(with: request) { result, error in
+                if let result, result.isFinal {
+                    finishOnce(String(result.bestTranscription.formattedString.prefix(1400)))
+                } else if error != nil {
+                    finishOnce(String((result?.bestTranscription.formattedString ?? "").prefix(1400)))
+                }
+            }
+
+            DispatchQueue.global(qos: .utility).asyncAfter(deadline: .now() + 18) {
+                task?.cancel()
+                finishOnce("")
+            }
+        }
     }
 
     private func extractYouTubeCaptions(from html: String) async -> String {

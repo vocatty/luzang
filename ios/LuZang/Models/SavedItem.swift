@@ -151,6 +151,7 @@ struct PendingSharePayload: Codable {
     var url: String?
     var text: String?
     var imageFileNames: [String] = []
+    var videoFileName: String?
     var createdAt: String = ISO8601DateFormatter().string(from: Date())
 }
 

@@ -127,7 +127,7 @@ struct ContentView: View {
                     // 智慧中文主分類橫向選單
                     ScrollView(.horizontal, showsIndicators: false) {
                         HStack(spacing: 8) {
-                            filterChip(title: "✨ 全部 (\(vm.items.filter { !$0.deleted }.count))", active: vm.selectedCategory == nil) {
+                            filterChip(title: "✨ 全部 (\(vm.countForCategory(nil)))", active: vm.selectedCategory == nil) {
                                 vm.selectedCategory = nil
                             }
                             filterChip(
@@ -138,8 +138,9 @@ struct ContentView: View {
                                 vm.sortByDistance.toggle()
                             }
                             ForEach(vm.visibleCategories, id: \.self) { cat in
+                                let cnt = vm.countForCategory(cat)
                                 filterChip(
-                                    title: "\(AppConstants.categoryIcon(cat)) \(cat)",
+                                    title: "\(AppConstants.categoryIcon(cat)) \(cat)\(cnt > 0 ? " (\(cnt))" : "")",
                                     active: vm.selectedCategory == cat
                                 ) {
                                     vm.selectedCategory = (vm.selectedCategory == cat) ? nil : cat
@@ -157,7 +158,8 @@ struct ContentView: View {
                                     vm.selectedCountry = nil
                                 }
                                 ForEach(vm.availableCountries, id: \.self) { country in
-                                    filterChip(title: "\(countryFlag(country)) \(country)", active: vm.selectedCountry == country, compact: true) {
+                                    let cnt = vm.countForCountry(country)
+                                    filterChip(title: "\(countryFlag(country)) \(country) (\(cnt))", active: vm.selectedCountry == country, compact: true) {
                                         vm.selectedCountry = (vm.selectedCountry == country) ? nil : country
                                     }
                                 }
@@ -174,7 +176,8 @@ struct ContentView: View {
                                     vm.selectedCity = nil
                                 }
                                 ForEach(vm.availableCities, id: \.self) { city in
-                                    filterChip(title: "📍 \(city)", active: vm.selectedCity == city, compact: true) {
+                                    let cnt = vm.countForCity(city, in: selectedCountry)
+                                    filterChip(title: "📍 \(city) (\(cnt))", active: vm.selectedCity == city, compact: true) {
                                         vm.selectedCity = (vm.selectedCity == city) ? nil : city
                                     }
                                 }
@@ -405,7 +408,7 @@ struct ContentView: View {
                             }
                         }
                         ForEach(vm.visibleCategories, id: \.self) { cat in
-                            let count = vm.items.filter { !$0.deleted && $0.category == cat }.count
+                            let count = vm.countForCategory(cat)
                             sidebarRow(
                                 icon: nil,
                                 emoji: AppConstants.categoryIcon(cat),
@@ -424,7 +427,7 @@ struct ContentView: View {
                         VStack(alignment: .leading, spacing: 4) {
                             sidebarSectionTitle("國家與城市篩選")
                             ForEach(vm.availableCountries, id: \.self) { country in
-                                let count = vm.items.filter { !$0.deleted && $0.country == country }.count
+                                let count = vm.countForCountry(country)
                                 let isSelectedCountry = vm.selectedCountry == country
                                 sidebarRow(
                                     icon: nil,
@@ -439,7 +442,7 @@ struct ContentView: View {
                                 if isSelectedCountry {
                                     let countryCities = vm.cities(for: country)
                                     ForEach(countryCities, id: \.self) { city in
-                                        let cityCount = vm.items.filter { !$0.deleted && $0.country == country && $0.city == city }.count
+                                        let cityCount = vm.countForCity(city, in: country)
                                         sidebarRow(
                                             icon: "mappin.and.ellipse",
                                             title: city,

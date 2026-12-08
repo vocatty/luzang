@@ -77,7 +77,14 @@ final class LibraryViewModel: ObservableObject {
     }
 
     var availableCountries: [String] {
-        Array(Set(items.filter { !$0.deleted }.compactMap { $0.country }.filter { !$0.isEmpty })).sorted()
+        let base = items.filter { item in
+            if item.deleted { return false }
+            if let cat = selectedCategory, item.category != cat { return false }
+            return true
+        }
+        var list = Array(Set(base.compactMap { $0.country }.filter { !$0.isEmpty })).sorted()
+        if let sel = selectedCountry, !list.contains(sel) { list.insert(sel, at: 0) }
+        return list
     }
 
     var availableCities: [String] {
@@ -86,11 +93,44 @@ final class LibraryViewModel: ObservableObject {
     }
 
     func cities(for country: String) -> [String] {
-        Array(Set(
-            items.filter { !$0.deleted && $0.country == country }
-                .compactMap { $0.city }
-                .filter { !$0.isEmpty }
-        )).sorted()
+        let base = items.filter { item in
+            if item.deleted { return false }
+            if item.country != country { return false }
+            if let cat = selectedCategory, item.category != cat { return false }
+            return true
+        }
+        var list = Array(Set(base.compactMap { $0.city }.filter { !$0.isEmpty })).sorted()
+        if let sel = selectedCity, !list.contains(sel) { list.insert(sel, at: 0) }
+        return list
+    }
+
+    func countForCategory(_ category: String?) -> Int {
+        items.filter { item in
+            if item.deleted { return false }
+            if onlyNeedsSupplement && item.completeness != "needs_supplement" { return false }
+            if let country = selectedCountry, item.country != country { return false }
+            if let city = selectedCity, item.city != city { return false }
+            if let category, item.category != category { return false }
+            return true
+        }.count
+    }
+
+    func countForCountry(_ country: String) -> Int {
+        items.filter { item in
+            if item.deleted { return false }
+            if item.country != country { return false }
+            if let cat = selectedCategory, item.category != cat { return false }
+            return true
+        }.count
+    }
+
+    func countForCity(_ city: String, in country: String) -> Int {
+        items.filter { item in
+            if item.deleted { return false }
+            if item.country != country || item.city != city { return false }
+            if let cat = selectedCategory, item.category != cat { return false }
+            return true
+        }.count
     }
 
     var visibleCategories: [String] {

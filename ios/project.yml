@@ -22,8 +22,6 @@ targets:
         excludes:
           - "**/*.plist"
           - "**/*.entitlements"
-    info:
-      path: LuZang/Resources/Info.plist
     entitlements:
       path: LuZang/Resources/LuZang.entitlements
       properties:
@@ -41,6 +39,7 @@ targets:
     settings:
       base:
         PRODUCT_NAME: "LuZang"
+        INFOPLIST_FILE: LuZang/Resources/Info.plist
         INFOPLIST_KEY_CFBundleDisplayName: "旅藏"
         ASSETCATALOG_COMPILER_APPICON_NAME: AppIcon
         GENERATE_INFOPLIST_FILE: NO
@@ -53,8 +52,6 @@ targets:
         excludes:
           - "**/*.plist"
           - "**/*.entitlements"
-    info:
-      path: ShareExtension/Info.plist
     entitlements:
       path: ShareExtension/ShareExtension.entitlements
       properties:
@@ -64,6 +61,7 @@ targets:
       base:
         PRODUCT_BUNDLE_IDENTIFIER: com.luzang.app.ShareExtension
         PRODUCT_NAME: "ShareExtension"
+        INFOPLIST_FILE: ShareExtension/Info.plist
         INFOPLIST_KEY_CFBundleDisplayName: "收到旅藏"
         SKIP_INSTALL: YES
         GENERATE_INFOPLIST_FILE: NO

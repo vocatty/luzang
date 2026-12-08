@@ -2,6 +2,7 @@ import SwiftUI
 
 struct ContentView: View {
     @EnvironmentObject var vm: LibraryViewModel
+    @Environment(\.colorScheme) private var colorScheme
     @StateObject private var locationService = LocationService()
     @State private var showAddSheet = false
     @State private var showSidebar = false
@@ -329,6 +330,7 @@ struct ContentView: View {
                 }
                 .padding(.vertical, 10)
             }
+            .background(colorScheme == .light ? Color(red: 0.980, green: 0.973, blue: 0.961) : Color(.systemBackground))
             .navigationTitle("旅藏")
             .searchable(text: $vm.searchQuery, prompt: "搜尋店名（含原文）、伴手禮、城市、付款方式...")
             .toolbar {
@@ -665,6 +667,7 @@ struct ContentView: View {
 }
 
 struct ItemCardView: View {
+    @Environment(\.colorScheme) private var colorScheme
     let item: SavedItem
     let listMode: Bool
     var distanceText: String? = nil
@@ -764,12 +767,13 @@ struct ItemCardView: View {
             .padding(.horizontal, 10)
             .padding(.bottom, 12)
         }
-        .background(Color(.secondarySystemBackground))
+        .background(colorScheme == .light ? Color.white : Color(.secondarySystemBackground))
         .clipShape(RoundedRectangle(cornerRadius: 16, style: .continuous))
         .overlay(
             RoundedRectangle(cornerRadius: 16, style: .continuous)
-                .stroke(Color(.separator).opacity(0.4), lineWidth: 0.6)
+                .stroke(Color(.separator).opacity(colorScheme == .light ? 0.25 : 0.4), lineWidth: 0.6)
         )
+        .shadow(color: Color.black.opacity(colorScheme == .light ? 0.04 : 0), radius: 8, x: 0, y: 2)
     }
 
     private func plainPreview(_ text: String) -> String {

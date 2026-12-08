@@ -9,6 +9,7 @@ struct LuZangApp: App {
         WindowGroup {
             ContentView()
                 .environmentObject(vm)
+                .preferredColorScheme(preferredScheme(vm.settings.themeMode))
                 .task {
                     await vm.ingestPendingSharesFromExtension()
                 }
@@ -20,6 +21,14 @@ struct LuZangApp: App {
                 .onOpenURL { url in
                     Task { await vm.handleIncomingURL(url) }
                 }
+        }
+    }
+
+    private func preferredScheme(_ mode: AppThemeMode) -> ColorScheme? {
+        switch mode {
+        case .lightCream: return .light
+        case .dark: return .dark
+        case .system: return nil
         }
     }
 }

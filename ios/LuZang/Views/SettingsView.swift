@@ -19,7 +19,21 @@ struct SettingsView: View {
     var body: some View {
         NavigationStack {
             Form {
-                // 區塊 1：可選多空間跨裝置同步（預設 Google Drive）
+                // 區塊 0：外觀主題（預設暖米白，可切換深色／跟隨系統）
+                Section {
+                    Picker("外觀主題", selection: $vm.settings.themeMode) {
+                        ForEach(AppThemeMode.allCases) { mode in
+                            Text(mode.displayName).tag(mode)
+                        }
+                    }
+                    .onChange(of: vm.settings.themeMode) { _, _ in
+                        vm.saveToDisk()
+                    }
+                } header: {
+                    Text("介面外觀")
+                }
+
+                // 區塊 1：可選多空間跨裝置同步（預設本機，可選雲端）
                 Section {
                     Picker("同步儲存空間", selection: $vm.settings.storageProvider) {
                         ForEach(StorageProviderKind.allCases) { kind in

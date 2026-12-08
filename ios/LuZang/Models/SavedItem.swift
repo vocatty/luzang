@@ -197,7 +197,24 @@ enum AIProviderKind: String, Codable, CaseIterable, Identifiable {
     }
 }
 
+enum AppThemeMode: String, Codable, CaseIterable, Identifiable {
+    case lightCream = "light_cream"
+    case dark = "dark"
+    case system = "system"
+
+    var id: String { rawValue }
+
+    var displayName: String {
+        switch self {
+        case .lightCream: return "暖米白（預設）"
+        case .dark: return "深色模式"
+        case .system: return "跟隨系統"
+        }
+    }
+}
+
 struct AppSettings: Codable {
+    var themeMode: AppThemeMode = .lightCream
     var storageProvider: StorageProviderKind = .local
     var syncFolderName: String = "LuZang"
     var googleOAuthClientId: String = ""
@@ -217,6 +234,7 @@ struct AppSettings: Codable {
 
     init(from decoder: Decoder) throws {
         let c = try decoder.container(keyedBy: CodingKeys.self)
+        themeMode = try c.decodeIfPresent(AppThemeMode.self, forKey: .themeMode) ?? .lightCream
         storageProvider = try c.decodeIfPresent(StorageProviderKind.self, forKey: .storageProvider) ?? .local
         syncFolderName = try c.decodeIfPresent(String.self, forKey: .syncFolderName) ?? "LuZang"
         googleOAuthClientId = try c.decodeIfPresent(String.self, forKey: .googleOAuthClientId) ?? ""

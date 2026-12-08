@@ -278,9 +278,51 @@ actor AIOrganizerService {
             guard let cgImage = UIImage(data: data)?.cgImage else { continue }
             let recognized = await withCheckedContinuation { (cont: CheckedContinuation<String, Never>) in
                 let req = VNRecognizeTextRequest { request, _ in
-                    let lines = (request.results as? [VNRecognizedTextObservation])?
-                        .compactMap { $0.topCandidates(1).first?.string } ?? []
-                    cont.resume(returning: lines.joined(separator: "\n"))
+                    let obs = (request.results as? [VNRecognizedTextObservation]) ?? []
+                    let pairs: [(text: String, height: CGFloat)] = obs.compactMap { item in
+                        guard let str = item.topCandidates(1).first?.string.trimmingCharacters(in: .whitespacesAndNewlines),
+                              !str.isEmpty else { return nil }
+                        return (str, item.boundingBox.height)
+                    }
+                    guard !pairs.isEmpty else {
+                        cont.resume(returning: "")
+                        return
+                    }
+                    let sortedHeights = pairs.map(\.height).sorted()
+                    let medianHeight = sortedHeights[sortedHeights.count / 2]
+                    let signThreshold = max(0.026, medianHeight * 1.35)
+
+                    var signCandidates: [String] = []
+                    var mainLines: [String] = []
+                    var commentLines: [String] = []
+                    var inComments = false
+
+                    for p in pairs {
+                        let lower = p.text.lowercased()
+                        if lower.hasPrefix("最相關") || lower.hasPrefix("查看動態") || lower.hasPrefix("全部留言") || lower.hasPrefix("comments") {
+                            inComments = true
+                        }
+                        if inComments {
+                            commentLines.append(p.text)
+                            continue
+                        }
+                        if p.height >= signThreshold && !self.isScreenshotNoiseLine(p.text) && p.text.count >= 3 {
+                            signCandidates.append(p.text)
+                        }
+                        mainLines.append(p.text)
+                    }
+
+                    var sections: [String] = []
+                    if !signCandidates.isEmpty {
+                        sections.append("【畫面醒目大字／招牌】\n" + signCandidates.joined(separator: "\n"))
+                    }
+                    if !mainLines.isEmpty {
+                        sections.append(mainLines.joined(separator: "\n"))
+                    }
+                    if !commentLines.isEmpty {
+                        sections.append("【疑似留言區參考】\n" + commentLines.joined(separator: "\n"))
+                    }
+                    cont.resume(returning: sections.joined(separator: "\n"))
                 }
                 req.recognitionLevel = .accurate
                 req.automaticallyDetectsLanguage = true
@@ -477,30 +519,30 @@ actor AIOrganizerService {
             case .gemini:
                 let m = model.isEmpty ? "gemini-3.6-flash" : model
                 guard let endpoint = URL(string: "https://generativelanguage.googleapis.com/v1beta/models/\(m):generateContent") else { return nil }
-                var req = URLRequest(url: endpoint)
-                req.httpMethod = "POST"
-                req.setValue("application/json", forHTTPHeaderField: "Content-Type")
-                req.setValue(apiKey, forHTTPHeaderField: "x-goog-api-key")
-                var parts: [[String: Any]] = [["text": userPrompt]]
+                var parts: [[String: Any]] = [["text": userPrompt + "\n\n如偵測到店家或景點名稱（含招牌或圖片內文字），請利用 Google 搜尋查證其正確店名、地址、聯絡電話與營業時間後，嚴格只輸出單一合法 JSON 物件。"]]
                 for img in archivedImages.prefix(3) {
                     if let du = img.dataUrl, let comma = du.firstIndex(of: ",") {
                         let b64 = String(du[du.index(after: comma)...])
                         parts.append(["inlineData": ["mimeType": img.mimeType, "data": b64]])
                     }
                 }
-                // 遵循 Gemini 3.6+ 規範，不帶入棄用 sampling 參數
-                let body: [String: Any] = [
+                // 先嘗試啟用 Google Search Grounding 即時查店；若不支援再無縫退回標準 JSON 模式
+                let groundedBody: [String: Any] = [
                     "systemInstruction": ["parts": [["text": systemPrompt]]],
                     "contents": [["role": "user", "parts": parts]],
-                    "generationConfig": ["responseMimeType": "application/json"]
+                    "tools": [["google_search": [:]]]
                 ]
-                req.httpBody = try JSONSerialization.data(withJSONObject: body)
-                let (data, _) = try await URLSession.shared.data(for: req)
-                let json = try JSONSerialization.jsonObject(with: data) as? [String: Any]
-                let cands = json?["candidates"] as? [[String: Any]]
-                let content = cands?.first?["content"] as? [String: Any]
-                let respParts = content?["parts"] as? [[String: Any]]
-                rawReply = respParts?.first?["text"] as? String ?? ""
+                if let groundedReply = try? await callGeminiEndpoint(endpoint: endpoint, apiKey: apiKey, body: groundedBody),
+                   groundedReply.contains("{") {
+                    rawReply = groundedReply
+                } else {
+                    let fallbackBody: [String: Any] = [
+                        "systemInstruction": ["parts": [["text": systemPrompt]]],
+                        "contents": [["role": "user", "parts": parts]],
+                        "generationConfig": ["responseMimeType": "application/json"]
+                    ]
+                    rawReply = (try? await callGeminiEndpoint(endpoint: endpoint, apiKey: apiKey, body: fallbackBody)) ?? ""
+                }
 
             case .openai, .custom:
                 let base = (provider == .custom && !customBaseUrl.isEmpty ? customBaseUrl : "https://api.openai.com/v1")
@@ -641,75 +683,155 @@ actor AIOrganizerService {
                 }
             }
         }
-        guard let first = matchedMapItem else { return item }
-
         var updated = item
         var place = updated.placeInfo ?? PlaceInfo()
 
-        if needsGeo {
-            let coord = first.placemark.coordinate
-            place.latitude = coord.latitude
-            place.longitude = coord.longitude
-            updated.fieldProvenance["coordinates"] = "verified_supplement"
-        }
+        if let first = matchedMapItem {
+            if needsGeo {
+                let coord = first.placemark.coordinate
+                place.latitude = coord.latitude
+                place.longitude = coord.longitude
+                updated.fieldProvenance["coordinates"] = "verified_supplement"
+            }
 
-        if needsAddress {
-            let parts = [
-                first.placemark.administrativeArea,
-                first.placemark.locality,
-                first.placemark.thoroughfare,
-                first.placemark.subThoroughfare
-            ].compactMap { $0 }
-            if !parts.isEmpty {
-                place.address = parts.joined(separator: " ")
-                updated.fieldProvenance["address"] = "verified_supplement"
+            if (place.address ?? "").trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
+                let parts = [
+                    first.placemark.administrativeArea,
+                    first.placemark.locality,
+                    first.placemark.thoroughfare,
+                    first.placemark.subThoroughfare
+                ].compactMap { $0 }
+                if !parts.isEmpty {
+                    place.address = parts.joined(separator: " ")
+                    updated.fieldProvenance["address"] = "verified_supplement"
+                }
+            }
+
+            if (place.contactInfo ?? "").trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
+                let phone = first.phoneNumber?.trimmingCharacters(in: .whitespacesAndNewlines)
+                let web = first.url?.absoluteString
+                let contactParts = [phone, web].compactMap { $0 }.filter { !$0.isEmpty }
+                if !contactParts.isEmpty {
+                    place.contactInfo = contactParts.joined(separator: " / ")
+                    updated.fieldProvenance["contactInfo"] = "verified_supplement"
+                }
+            }
+
+            if let poiName = first.name?.trimmingCharacters(in: .whitespacesAndNewlines), !poiName.isEmpty {
+                if (updated.originalName ?? "").trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
+                    updated.originalName = poiName
+                    updated.title = poiName
+                } else if ["未命名收藏", "照片／截圖收藏"].contains(updated.title) || updated.title.count <= 4 {
+                    updated.title = poiName
+                }
+                if updated.detailedGuide.contains("- **店名／名稱**：") {
+                    updated.detailedGuide = updated.detailedGuide.replacingOccurrences(
+                        of: #"- \*\*店名／名稱\*\*：[^\n]+"#,
+                        with: "- **店名／名稱**：\(poiName)",
+                        options: .regularExpression
+                    )
+                }
+            }
+
+            if (updated.country ?? "").isEmpty, let c = first.placemark.country, !c.isEmpty {
+                updated.country = c
+            }
+            if (updated.city ?? "").isEmpty, let city = first.placemark.locality ?? first.placemark.administrativeArea, !city.isEmpty {
+                updated.city = city
+            }
+            if updated.category == "待分類", let poiCat = first.pointOfInterestCategory {
+                if [.restaurant, .cafe, .bakery, .brewery, .winery, .foodMarket].contains(poiCat) {
+                    updated.category = "美食餐廳"
+                } else if [.store].contains(poiCat) {
+                    updated.category = "伴手禮購物"
+                } else if [.park, .museum, .nationalPark, .beach, .aquarium, .zoo, .theater].contains(poiCat) {
+                    updated.category = "旅遊景點"
+                }
             }
         }
 
-        if needsContact {
-            let phone = first.phoneNumber?.trimmingCharacters(in: .whitespacesAndNewlines)
-            let web = first.url?.absoluteString
-            let contactParts = [phone, web].compactMap { $0 }.filter { !$0.isEmpty }
-            if !contactParts.isEmpty {
-                place.contactInfo = contactParts.joined(separator: " / ")
-                updated.fieldProvenance["contactInfo"] = "verified_supplement"
-            }
-        }
-
-        if let poiName = first.name?.trimmingCharacters(in: .whitespacesAndNewlines), !poiName.isEmpty {
-            if needsName {
-                updated.originalName = poiName
-                updated.title = poiName
-            } else if ["未命名收藏", "照片／截圖收藏"].contains(updated.title) || updated.title.count <= 4 {
-                updated.title = poiName
-            }
-            if updated.detailedGuide.contains("- **店名／名稱**：") {
-                updated.detailedGuide = updated.detailedGuide.replacingOccurrences(
-                    of: #"- \*\*店名／名稱\*\*：[^\n]+"#,
-                    with: "- **店名／名稱**：\(poiName)",
-                    options: .regularExpression
-                )
-            }
-        }
-
-        if (updated.country ?? "").isEmpty, let c = first.placemark.country, !c.isEmpty {
-            updated.country = c
-        }
-        if (updated.city ?? "").isEmpty, let city = first.placemark.locality ?? first.placemark.administrativeArea, !city.isEmpty {
-            updated.city = city
-        }
-        if updated.category == "待分類", let poiCat = first.pointOfInterestCategory {
-            if [.restaurant, .cafe, .bakery, .brewery, .winery, .foodMarket].contains(poiCat) {
-                updated.category = "美食餐廳"
-            } else if [.store].contains(poiCat) {
-                updated.category = "伴手禮購物"
-            } else if [.park, .museum, .nationalPark, .beach, .aquarium, .zoo, .theater].contains(poiCat) {
-                updated.category = "旅遊景點"
+        // 若 MapKit 後仍缺座標、地址、聯絡方式或營業時間，使用免費 OpenStreetMap Nominatim 交叉補齊
+        let stillNeedsGeo = place.latitude == nil || place.longitude == nil
+        let stillNeedsAddr = (place.address ?? "").trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
+        let stillNeedsContact = (place.contactInfo ?? "").trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
+        let stillNeedsHours = (place.openingHours ?? "").trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
+        if stillNeedsGeo || stillNeedsAddr || stillNeedsContact || stillNeedsHours {
+            if let osm = await fetchOpenStreetMapSupplement(queries: uniqueQueries) {
+                if stillNeedsGeo, let lat = osm.lat, let lon = osm.lon {
+                    place.latitude = lat
+                    place.longitude = lon
+                    updated.fieldProvenance["coordinates"] = "verified_supplement"
+                }
+                if stillNeedsAddr, let addr = osm.address, !addr.isEmpty {
+                    place.address = addr
+                    updated.fieldProvenance["address"] = "verified_supplement"
+                }
+                if stillNeedsContact, let contact = osm.contact, !contact.isEmpty {
+                    place.contactInfo = contact
+                    updated.fieldProvenance["contactInfo"] = "verified_supplement"
+                }
+                if stillNeedsHours, let hours = osm.hours, !hours.isEmpty {
+                    place.openingHours = hours
+                    updated.fieldProvenance["openingHours"] = "verified_supplement"
+                }
+                if (updated.originalName ?? "").isEmpty, let name = osm.name, !name.isEmpty {
+                    updated.originalName = name
+                    if ["未命名收藏", "照片／截圖收藏"].contains(updated.title) || updated.title.count <= 4 {
+                        updated.title = name
+                    }
+                }
             }
         }
 
         updated.placeInfo = place
         return updated
+    }
+
+    private func callGeminiEndpoint(endpoint: URL, apiKey: String, body: [String: Any]) async throws -> String {
+        var req = URLRequest(url: endpoint)
+        req.httpMethod = "POST"
+        req.timeoutInterval = 25
+        req.setValue("application/json", forHTTPHeaderField: "Content-Type")
+        req.setValue(apiKey, forHTTPHeaderField: "x-goog-api-key")
+        req.httpBody = try JSONSerialization.data(withJSONObject: body)
+        let (data, resp) = try await URLSession.shared.data(for: req)
+        guard let http = resp as? HTTPURLResponse, (200...299).contains(http.statusCode) else {
+            return ""
+        }
+        let json = try JSONSerialization.jsonObject(with: data) as? [String: Any]
+        let cands = json?["candidates"] as? [[String: Any]]
+        let content = cands?.first?["content"] as? [String: Any]
+        let respParts = content?["parts"] as? [[String: Any]]
+        return respParts?.compactMap { $0["text"] as? String }.joined(separator: "\n") ?? ""
+    }
+
+    private func fetchOpenStreetMapSupplement(queries: [String]) async -> (name: String?, address: String?, contact: String?, hours: String?, lat: Double?, lon: Double?)? {
+        for q in queries.prefix(2) {
+            guard let encoded = q.addingPercentEncoding(withAllowedCharacters: .urlQueryAllowed),
+                  let url = URL(string: "https://nominatim.openstreetmap.org/search?format=jsonv2&addressdetails=1&extratags=1&namedetails=1&limit=3&q=\(encoded)") else {
+                continue
+            }
+            var req = URLRequest(url: url)
+            req.timeoutInterval = 8
+            req.setValue("CollistApp/1.0 (https://github.com/vocatty/luzang)", forHTTPHeaderField: "User-Agent")
+            guard let (data, resp) = try? await URLSession.shared.data(for: req),
+                  (resp as? HTTPURLResponse)?.statusCode == 200,
+                  let list = try? JSONSerialization.jsonObject(with: data) as? [[String: Any]],
+                  let hit = list.first else {
+                continue
+            }
+            let lat = (hit["lat"] as? String).flatMap(Double.init)
+            let lon = (hit["lon"] as? String).flatMap(Double.init)
+            let name = (hit["name"] as? String)?.trimmingCharacters(in: .whitespacesAndNewlines)
+            let addr = (hit["display_name"] as? String)?.trimmingCharacters(in: .whitespacesAndNewlines)
+            let extras = hit["extratags"] as? [String: Any]
+            let phone = (extras?["phone"] as? String) ?? (extras?["contact:phone"] as? String)
+            let web = (extras?["website"] as? String) ?? (extras?["contact:website"] as? String)
+            let contactParts = [phone, web].compactMap { $0?.trimmingCharacters(in: .whitespacesAndNewlines) }.filter { !$0.isEmpty }
+            let hours = (extras?["opening_hours"] as? String)?.trimmingCharacters(in: .whitespacesAndNewlines)
+            return (name, addr, contactParts.isEmpty ? nil : contactParts.joined(separator: " / "), hours, lat, lon)
+        }
+        return nil
     }
 
     private func selectBestMapItem(from candidates: [MKMapItem], item: SavedItem) -> MKMapItem? {

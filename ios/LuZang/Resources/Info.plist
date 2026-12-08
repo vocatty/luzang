@@ -36,6 +36,9 @@
 	<key>LSApplicationQueriesSchemes</key>
 	<array>
 		<string>comgooglemaps</string>
+		<string>googledrive</string>
+		<string>dbapi-2</string>
+		<string>ms-onedrive</string>
 	</array>
 	<key>NSLocationWhenInUseUsageDescription</key>
 	<string>旅藏需要讀取您的目前位置，以便在首頁顯示距離最近的收藏店家與景點。</string>

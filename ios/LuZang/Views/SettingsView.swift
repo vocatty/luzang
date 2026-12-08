@@ -15,6 +15,7 @@ struct SettingsView: View {
     @State private var showFileImporter = false
     @State private var showFileExporter = false
     @State private var exportDoc: LuZangJSONDocument?
+    @State private var guideProvider: OAuthDriveProvider?
 
     var body: some View {
         NavigationStack {
@@ -51,6 +52,10 @@ struct SettingsView: View {
                             clientId: vm.settings.googleOAuthClientId,
                             tokenBinding: $googleToken
                         )
+                        Button("📂 開啟 Google Drive（查看或選取同步檔）") {
+                            openDriveAppOrWeb(for: .googleDrive)
+                        }
+                        .font(.caption.weight(.semibold))
                         SecureField("或手動貼上 Access Token（選填）", text: $googleToken)
                     case .icloud:
                         Text("將原生同步至 iCloud Drive 的 Documents/\(vm.settings.syncFolderName)/library.json（需 Xcode 啟用 iCloud 權限）。")
@@ -230,6 +235,57 @@ struct SettingsView: View {
                     vm.showToast("匯出失敗：\(err.localizedDescription)")
                 }
             }
+            .confirmationDialog(
+                "尚未設定 \(guideProvider?.displayName ?? "雲端") Client ID",
+                isPresented: Binding(
+                    get: { guideProvider != nil },
+                    set: { if !$0 { guideProvider = nil } }
+                ),
+                titleVisibility: .visible
+            ) {
+                Button("📂 直接透過檔案 App 選取 Drive 檔案（免 Client ID）") {
+                    guideProvider = nil
+                    showFileImporter = true
+                }
+                if let gp = guideProvider {
+                    Button("🌐 開啟 \(gp.displayName)") {
+                        openDriveAppOrWeb(for: gp)
+                        guideProvider = nil
+                    }
+                    if gp == .googleDrive {
+                        Button("🔑 前往 Google Cloud Console 取得 Client ID") {
+                            if let url = URL(string: "https://console.cloud.google.com/apis/credentials") {
+                                UIApplication.shared.open(url)
+                            }
+                            guideProvider = nil
+                        }
+                    }
+                }
+                Button("取消", role: .cancel) { guideProvider = nil }
+            } message: {
+                Text("若不想申請 OAuth Client ID，可直接點「透過檔案 App 選取」，只要手機有裝 Drive App 即可雙向同步。")
+            }
+        }
+    }
+
+    private func openDriveAppOrWeb(for provider: OAuthDriveProvider) {
+        let appScheme: String
+        let webUrl: String
+        switch provider {
+        case .googleDrive:
+            appScheme = "googledrive://"
+            webUrl = "https://drive.google.com"
+        case .dropbox:
+            appScheme = "dbapi-2://"
+            webUrl = "https://www.dropbox.com"
+        case .onedrive:
+            appScheme = "ms-onedrive://"
+            webUrl = "https://onedrive.live.com"
+        }
+        if let appURL = URL(string: appScheme), UIApplication.shared.canOpenURL(appURL) {
+            UIApplication.shared.open(appURL)
+        } else if let web = URL(string: webUrl) {
+            UIApplication.shared.open(web)
         }
     }
 
@@ -242,18 +298,24 @@ struct SettingsView: View {
         let redirectHint = provider.redirectURI(scheme: vm.settings.googleRedirectScheme)
         VStack(alignment: .leading, spacing: 6) {
             Button {
+                let cleanId = clientId.trimmingCharacters(in: .whitespacesAndNewlines)
+                if cleanId.isEmpty {
+                    guideProvider = provider
+                    return
+                }
                 Task {
                     isSigningInOAuth = true
                     defer { isSigningInOAuth = false }
                     do {
                         let token = try await OAuthPKCEService.shared.signIn(
                             provider: provider,
-                            clientId: clientId,
+                            clientId: cleanId,
                             redirectScheme: vm.settings.googleRedirectScheme
                         )
                         tokenBinding.wrappedValue = token
                         vm.saveToDisk()
-                        vm.showToast("已完成 \(provider.displayName) 授權登入！")
+                        vm.showToast("已完成 \(provider.displayName) 授權，正在同步...")
+                        await vm.syncWithCloud()
                     } catch {
                         vm.showToast(error.localizedDescription)
                     }

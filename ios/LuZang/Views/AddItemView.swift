@@ -11,6 +11,7 @@ struct AddItemView: View {
     @State private var selectedPhotoItems: [PhotosPickerItem] = []
     @State private var loadedImagesData: [Data] = []
     @State private var selectedCollectionId: String = ""
+    @State private var splitImagesSeparately: Bool = true
 
     var body: some View {
         NavigationStack {
@@ -79,10 +80,16 @@ struct AddItemView: View {
                             .padding(.vertical, 4)
                         }
                     }
+                    if loadedImagesData.count >= 2 {
+                        Toggle("每張照片各自獨立整理成不同店家", isOn: $splitImagesSeparately)
+                            .font(.subheadline)
+                    }
                 } header: {
                     Text("封存照片與截圖")
                 } footer: {
-                    Text("商品與店家照片將 100% 保留原圖與原字不強制改圖翻譯，本機 Vision OCR 會自動讀取文字協助分類。")
+                    Text(loadedImagesData.count >= 2
+                         ? "開啟時，每張截圖會各自辨識並建立獨立店家卡片；若為同一家店的多張照片請關閉此開關。"
+                         : "商品與店家照片將 100% 保留原圖與原字不強制改圖翻譯，本機 Vision OCR 會自動讀取文字協助分類。")
                 }
 
                 if !vm.collections.isEmpty {
@@ -109,12 +116,21 @@ struct AddItemView: View {
                         let cols = selectedCollectionId.isEmpty ? [] : [selectedCollectionId]
                         dismiss()
                         Task {
-                            await vm.addNewItem(
-                                url: cleanURL.isEmpty ? nil : cleanURL,
-                                text: cleanNote.isEmpty ? nil : cleanNote,
-                                imagesData: loadedImagesData,
-                                collectionIds: cols
-                            )
+                            if loadedImagesData.count >= 2 && splitImagesSeparately {
+                                await vm.addMultipleImageItems(
+                                    imagesData: loadedImagesData,
+                                    sharedUrl: cleanURL.isEmpty ? nil : cleanURL,
+                                    sharedNote: cleanNote.isEmpty ? nil : cleanNote,
+                                    collectionIds: cols
+                                )
+                            } else {
+                                await vm.addNewItem(
+                                    url: cleanURL.isEmpty ? nil : cleanURL,
+                                    text: cleanNote.isEmpty ? nil : cleanNote,
+                                    imagesData: loadedImagesData,
+                                    collectionIds: cols
+                                )
+                            }
                         }
                     }
                     .disabled(urlText.trimmingCharacters(in: .whitespaces).isEmpty && noteText.trimmingCharacters(in: .whitespaces).isEmpty && loadedImagesData.isEmpty)

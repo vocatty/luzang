@@ -1,4 +1,5 @@
 import Foundation
+import Photos
 import SwiftUI
 import UIKit
 
@@ -42,7 +43,11 @@ final class LibraryViewModel: ObservableObject {
     @Published var queueTotalCount: Int = 0
     @Published var queueCompletedCount: Int = 0
     @Published var toastMessage: String? = nil
+    @Published var pendingClipboardURL: String? = nil
+    @Published var pendingScreenshotsCount: Int = 0
+    @Published var pendingDeleteAssetIds: [String] = []
 
+    private var detectedScreenshotAssets: [PHAsset] = []
     private var pendingQueue: [PendingIngestTask] = []
     private var isQueueRunning = false
 
@@ -291,14 +296,22 @@ final class LibraryViewModel: ObservableObject {
         var tasks: [PendingIngestTask] = []
 
         let prefix = "COLLIST_SHARE_V1:"
-        if let pbStr = UIPasteboard.general.string, pbStr.hasPrefix(prefix) {
-            let b64 = String(pbStr.dropFirst(prefix.count))
-            if let pbData = Data(base64Encoded: b64),
-               let payload = try? JSONDecoder().decode(PendingSharePayload.self, from: pbData) {
-                UIPasteboard.general.string = ""
-                tasks.append(PendingIngestTask(url: payload.url, text: payload.text, imagesData: [], collectionIds: []))
+        if let pbStr = UIPasteboard.general.string?.trimmingCharacters(in: .whitespacesAndNewlines), !pbStr.isEmpty {
+            if pbStr.hasPrefix(prefix) {
+                let b64 = String(pbStr.dropFirst(prefix.count))
+                if let pbData = Data(base64Encoded: b64),
+                   let payload = try? JSONDecoder().decode(PendingSharePayload.self, from: pbData) {
+                    UIPasteboard.general.string = ""
+                    tasks.append(PendingIngestTask(url: payload.url, text: payload.text, imagesData: [], collectionIds: []))
+                }
+            } else if pbStr.hasPrefix("http://") || pbStr.hasPrefix("https://") {
+                let lastSeen = UserDefaults.standard.string(forKey: "luzang_last_clipboard_url")
+                if lastSeen != pbStr {
+                    pendingClipboardURL = pbStr
+                }
             }
         }
+        await checkRecentScreenshots()
 
         if let container = FileManager.default.containerURL(forSecurityApplicationGroupIdentifier: AppConstants.appGroupId) {
             let inboxDir = container.appendingPathComponent(AppConstants.pendingSharesFolder, isDirectory: true)
@@ -334,6 +347,124 @@ final class LibraryViewModel: ObservableObject {
 
     func addNewItem(url: String?, text: String?, imagesData: [Data], collectionIds: [String]) async {
         enqueueTasks([PendingIngestTask(url: url, text: text, imagesData: imagesData, collectionIds: collectionIds)], sourceLabel: "新增收藏")
+    }
+
+    func addMultipleImageItems(imagesData: [Data], sharedUrl: String?, sharedNote: String?, collectionIds: [String]) async {
+        let tasks = imagesData.map { img in
+            PendingIngestTask(url: sharedUrl, text: sharedNote, imagesData: [img], collectionIds: collectionIds)
+        }
+        enqueueTasks(tasks, sourceLabel: "多張獨立截圖")
+    }
+
+    func importPendingClipboardURL() async {
+        guard let url = pendingClipboardURL else { return }
+        UserDefaults.standard.set(url, forKey: "luzang_last_clipboard_url")
+        pendingClipboardURL = nil
+        await addNewItem(url: url, text: nil, imagesData: [], collectionIds: [])
+    }
+
+    func dismissPendingClipboardURL() {
+        if let url = pendingClipboardURL {
+            UserDefaults.standard.set(url, forKey: "luzang_last_clipboard_url")
+        }
+        pendingClipboardURL = nil
+    }
+
+    func handlePasteToSearchOrImport() {
+        guard let clip = UIPasteboard.general.string?.trimmingCharacters(in: .whitespacesAndNewlines), !clip.isEmpty else {
+            showToast("剪貼簿目前沒有文字或網址。")
+            return
+        }
+        if clip.hasPrefix("http://") || clip.hasPrefix("https://") {
+            UserDefaults.standard.set(clip, forKey: "luzang_last_clipboard_url")
+            pendingClipboardURL = nil
+            Task {
+                await addNewItem(url: clip, text: nil, imagesData: [], collectionIds: [])
+            }
+        } else {
+            searchQuery = clip
+            showToast("已貼上「\(String(clip.prefix(18)))」並搜尋！")
+        }
+    }
+
+    func checkRecentScreenshots() async {
+        let status = PHPhotoLibrary.authorizationStatus(for: .readWrite)
+        guard status == .authorized || status == .limited else { return }
+        let fetchOptions = PHFetchOptions()
+        let twoHoursAgo = Date().addingTimeInterval(-7200)
+        fetchOptions.predicate = NSPredicate(
+            format: "mediaType == %d AND (mediaSubtype & %d) != 0 AND creationDate >= %@",
+            PHAssetMediaType.image.rawValue,
+            PHAssetMediaSubtype.photoScreenshot.rawValue,
+            twoHoursAgo as NSDate
+        )
+        fetchOptions.sortDescriptors = [NSSortDescriptor(key: "creationDate", ascending: false)]
+        fetchOptions.fetchLimit = 8
+
+        let result = PHAsset.fetchAssets(with: fetchOptions)
+        let seen = Set(UserDefaults.standard.stringArray(forKey: "luzang_seen_screenshot_ids") ?? [])
+        var fresh: [PHAsset] = []
+        result.enumerateObjects { asset, _, _ in
+            if !seen.contains(asset.localIdentifier) {
+                fresh.append(asset)
+            }
+        }
+        detectedScreenshotAssets = fresh
+        pendingScreenshotsCount = fresh.count
+    }
+
+    func importDetectedScreenshots() async {
+        let assets = detectedScreenshotAssets
+        guard !assets.isEmpty else { return }
+        var seen = Set(UserDefaults.standard.stringArray(forKey: "luzang_seen_screenshot_ids") ?? [])
+        assets.forEach { seen.insert($0.localIdentifier) }
+        UserDefaults.standard.set(Array(seen.suffix(120)), forKey: "luzang_seen_screenshot_ids")
+        pendingScreenshotsCount = 0
+        detectedScreenshotAssets = []
+
+        var tasks: [PendingIngestTask] = []
+        var importedIds: [String] = []
+        for asset in assets {
+            if let data = await loadImageData(for: asset) {
+                tasks.append(PendingIngestTask(url: nil, text: nil, imagesData: [data], collectionIds: []))
+                importedIds.append(asset.localIdentifier)
+            }
+        }
+        guard !tasks.isEmpty else { return }
+        enqueueTasks(tasks, sourceLabel: "相簿新截圖")
+        pendingDeleteAssetIds = importedIds
+    }
+
+    func dismissDetectedScreenshots() {
+        var seen = Set(UserDefaults.standard.stringArray(forKey: "luzang_seen_screenshot_ids") ?? [])
+        detectedScreenshotAssets.forEach { seen.insert($0.localIdentifier) }
+        UserDefaults.standard.set(Array(seen.suffix(120)), forKey: "luzang_seen_screenshot_ids")
+        detectedScreenshotAssets = []
+        pendingScreenshotsCount = 0
+    }
+
+    func deleteImportedScreenshotsFromPhotos() async {
+        let ids = pendingDeleteAssetIds
+        pendingDeleteAssetIds = []
+        guard !ids.isEmpty else { return }
+        let fetchResult = PHAsset.fetchAssets(withLocalIdentifiers: ids, options: nil)
+        guard fetchResult.count > 0 else { return }
+        try? await PHPhotoLibrary.shared().performChanges {
+            PHAssetChangeRequest.deleteAssets(fetchResult)
+        }
+        showToast("已從手機相簿清理已封存的截圖！")
+    }
+
+    private func loadImageData(for asset: PHAsset) async -> Data? {
+        await withCheckedContinuation { cont in
+            let opts = PHImageRequestOptions()
+            opts.isSynchronous = false
+            opts.isNetworkAccessAllowed = true
+            opts.deliveryMode = .highQualityFormat
+            PHImageManager.default().requestImageDataAndOrientation(for: asset, options: opts) { data, _, _, _ in
+                cont.resume(returning: data)
+            }
+        }
     }
 
     private func enqueueTasks(_ tasks: [PendingIngestTask], sourceLabel: String) {

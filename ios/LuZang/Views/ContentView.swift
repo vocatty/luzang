@@ -240,6 +240,79 @@ struct ContentView: View {
                         .padding(.horizontal)
                     }
 
+                    if let clipURL = vm.pendingClipboardURL {
+                        VStack(alignment: .leading, spacing: 8) {
+                            Text("📋 偵測到新複製的連結")
+                                .font(.caption.weight(.bold))
+                            Text(clipURL)
+                                .font(.caption2)
+                                .foregroundStyle(.secondary)
+                                .lineLimit(1)
+                            HStack(spacing: 10) {
+                                Button("一鍵匯入整理") {
+                                    Task { await vm.importPendingClipboardURL() }
+                                }
+                                .buttonStyle(.borderedProminent)
+                                .controlSize(.small)
+                                Button("略過") {
+                                    vm.dismissPendingClipboardURL()
+                                }
+                                .buttonStyle(.bordered)
+                                .controlSize(.small)
+                            }
+                        }
+                        .padding(12)
+                        .frame(maxWidth: .infinity, alignment: .leading)
+                        .background(Color(.secondarySystemBackground), in: RoundedRectangle(cornerRadius: 14))
+                        .padding(.horizontal)
+                    }
+
+                    if vm.pendingScreenshotsCount > 0 {
+                        VStack(alignment: .leading, spacing: 8) {
+                            Text("📸 偵測到相簿有 \(vm.pendingScreenshotsCount) 張新截圖，要匯入旅藏嗎？")
+                                .font(.caption.weight(.bold))
+                            HStack(spacing: 10) {
+                                Button("全選匯入整理") {
+                                    Task { await vm.importDetectedScreenshots() }
+                                }
+                                .buttonStyle(.borderedProminent)
+                                .controlSize(.small)
+                                Button("略過") {
+                                    vm.dismissDetectedScreenshots()
+                                }
+                                .buttonStyle(.bordered)
+                                .controlSize(.small)
+                            }
+                        }
+                        .padding(12)
+                        .frame(maxWidth: .infinity, alignment: .leading)
+                        .background(Color(.secondarySystemBackground), in: RoundedRectangle(cornerRadius: 14))
+                        .padding(.horizontal)
+                    }
+
+                    if !vm.isProcessing && !vm.pendingDeleteAssetIds.isEmpty {
+                        VStack(alignment: .leading, spacing: 8) {
+                            Text("🗑️ \(vm.pendingDeleteAssetIds.count) 張截圖已封存進旅藏，要從相簿刪除釋放空間嗎？")
+                                .font(.caption.weight(.bold))
+                            HStack(spacing: 10) {
+                                Button("從相簿刪除", role: .destructive) {
+                                    Task { await vm.deleteImportedScreenshotsFromPhotos() }
+                                }
+                                .buttonStyle(.borderedProminent)
+                                .controlSize(.small)
+                                Button("保留原圖") {
+                                    vm.pendingDeleteAssetIds = []
+                                }
+                                .buttonStyle(.bordered)
+                                .controlSize(.small)
+                            }
+                        }
+                        .padding(12)
+                        .frame(maxWidth: .infinity, alignment: .leading)
+                        .background(Color(.secondarySystemBackground), in: RoundedRectangle(cornerRadius: 14))
+                        .padding(.horizontal)
+                    }
+
                     if vm.queuePendingCount > 0 || vm.isProcessing {
                         VStack(alignment: .leading, spacing: 6) {
                             HStack {
@@ -334,6 +407,12 @@ struct ContentView: View {
                     .accessibilityLabel("掃描並自動去重")
                 }
                 ToolbarItemGroup(placement: .topBarTrailing) {
+                    Button {
+                        vm.handlePasteToSearchOrImport()
+                    } label: {
+                        Image(systemName: "doc.on.clipboard")
+                    }
+                    .accessibilityLabel("貼上並搜尋或匯入網址")
                     if vm.settings.storageProvider != .local {
                         Button {
                             Task { await vm.syncWithCloud() }

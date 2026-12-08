@@ -688,14 +688,36 @@ struct ItemCardView: View {
                         .lineLimit(1)
                 }
 
+                if let addr = item.placeInfo?.address ?? item.souvenirInfo?.whereToBuy, !addr.isEmpty {
+                    Text("📍 \(addr)")
+                        .font(.caption)
+                        .foregroundStyle(.indigo)
+                        .lineLimit(1)
+                }
+
+                if listMode {
+                    if let contact = item.placeInfo?.contactInfo, !contact.isEmpty {
+                        Text("📞 \(contact)")
+                            .font(.caption)
+                            .foregroundStyle(.secondary)
+                            .lineLimit(1)
+                    }
+                    if let hours = item.placeInfo?.openingHours, !hours.isEmpty {
+                        Text("⏰ \(hours)")
+                            .font(.caption)
+                            .foregroundStyle(.secondary)
+                            .lineLimit(1)
+                    }
+                }
+
                 Text(plainPreview(item.detailedGuide))
                     .font(listMode ? .subheadline : .caption)
                     .foregroundStyle(.secondary)
-                    .lineLimit(listMode ? 3 : 2)
+                    .lineLimit(listMode ? 2 : 2)
 
                 HStack(spacing: 6) {
                     if let city = item.city {
-                        Text("📍 \(city)")
+                        Text("🏙️ \(city)")
                             .font(.caption2.weight(.semibold))
                             .foregroundStyle(.indigo)
                     }

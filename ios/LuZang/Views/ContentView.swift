@@ -125,11 +125,11 @@ struct ContentView: View {
         NavigationStack {
             ScrollView {
                 VStack(alignment: .leading, spacing: 14) {
-                    // 智慧中文主分類橫向選單
+                    // 上方精簡篩選列：全部、離我最近、以及動態出現的國家
                     ScrollView(.horizontal, showsIndicators: false) {
                         HStack(spacing: 8) {
-                            filterChip(title: "✨ 全部 (\(vm.countForCategory(nil)))", active: vm.selectedCategory == nil) {
-                                vm.selectedCategory = nil
+                            filterChip(title: "✨ 全部 (\(vm.countForCategory(nil)))", active: vm.selectedCategory == nil && vm.selectedCountry == nil && !vm.sortByDistance) {
+                                vm.clearAllFilters()
                             }
                             filterChip(
                                 title: "📍 離我最近",
@@ -138,35 +138,14 @@ struct ContentView: View {
                                 locationService.requestLocationIfNeeded()
                                 vm.sortByDistance.toggle()
                             }
-                            ForEach(vm.visibleCategories, id: \.self) { cat in
-                                let cnt = vm.countForCategory(cat)
-                                filterChip(
-                                    title: "\(AppConstants.categoryIcon(cat)) \(cat)\(cnt > 0 ? " (\(cnt))" : "")",
-                                    active: vm.selectedCategory == cat
-                                ) {
-                                    vm.selectedCategory = (vm.selectedCategory == cat) ? nil : cat
+                            ForEach(vm.availableCountries, id: \.self) { country in
+                                let cnt = vm.countForCountry(country)
+                                filterChip(title: "\(countryFlag(country)) \(country) (\(cnt))", active: vm.selectedCountry == country) {
+                                    vm.selectedCountry = (vm.selectedCountry == country) ? nil : country
                                 }
                             }
                         }
                         .padding(.horizontal)
-                    }
-
-                    // 國家快捷篩選（僅從實際已收藏卡片動態出現）
-                    if !vm.availableCountries.isEmpty {
-                        ScrollView(.horizontal, showsIndicators: false) {
-                            HStack(spacing: 6) {
-                                filterChip(title: "🌍 全部國家", active: vm.selectedCountry == nil, compact: true) {
-                                    vm.selectedCountry = nil
-                                }
-                                ForEach(vm.availableCountries, id: \.self) { country in
-                                    let cnt = vm.countForCountry(country)
-                                    filterChip(title: "\(countryFlag(country)) \(country) (\(cnt))", active: vm.selectedCountry == country, compact: true) {
-                                        vm.selectedCountry = (vm.selectedCountry == country) ? nil : country
-                                    }
-                                }
-                            }
-                            .padding(.horizontal)
-                        }
                     }
 
                     // 城市快捷篩選（點選國家後才展開該國家的城市）
@@ -472,45 +451,9 @@ struct ContentView: View {
                         }
                     }
 
-                    if !vm.availableCountries.isEmpty {
-                        VStack(alignment: .leading, spacing: 4) {
-                            sidebarSectionTitle("國家與城市篩選")
-                            ForEach(vm.availableCountries, id: \.self) { country in
-                                let count = vm.countForCountry(country)
-                                let isSelectedCountry = vm.selectedCountry == country
-                                sidebarRow(
-                                    icon: nil,
-                                    emoji: countryFlag(country),
-                                    title: country,
-                                    count: count,
-                                    active: isSelectedCountry
-                                ) {
-                                    vm.selectedCountry = isSelectedCountry ? nil : country
-                                    if vm.selectedCountry == nil { showSidebar = false }
-                                }
-                                if isSelectedCountry {
-                                    let countryCities = vm.cities(for: country)
-                                    ForEach(countryCities, id: \.self) { city in
-                                        let cityCount = vm.countForCity(city, in: country)
-                                        sidebarRow(
-                                            icon: "mappin.and.ellipse",
-                                            title: city,
-                                            count: cityCount,
-                                            active: vm.selectedCity == city
-                                        ) {
-                                            vm.selectedCity = (vm.selectedCity == city) ? nil : city
-                                            showSidebar = false
-                                        }
-                                        .padding(.leading, 18)
-                                    }
-                                }
-                            }
-                        }
-                    }
-
                     VStack(alignment: .leading, spacing: 4) {
                         HStack {
-                            sidebarSectionTitle("自訂行程資料夾")
+                            sidebarSectionTitle("自訂行程")
                             Spacer()
                             Button {
                                 newCollectionName = ""

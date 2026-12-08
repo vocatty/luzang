@@ -452,12 +452,37 @@ actor AIOrganizerService {
         let rawImage = extractMetaContent(in: html, property: "og:image")
 
         let title = rawTitle.map { decodeHTMLEntities($0) }
-        let desc = rawDesc.map { decodeHTMLEntities($0) }
+        var desc = rawDesc.map { decodeHTMLEntities($0) }
         let imageUrl = rawImage.map { decodeHTMLEntities($0) }
 
         let host = parsed.host?.lowercased() ?? ""
         let isRestricted = ["instagram.com", "threads.net", "threads.com", "tiktok.com", "facebook.com", "fb.watch", "x.com", "twitter.com", "xiaohongshu.com", "xhslink.com"].contains { host.contains($0) }
+        if !isRestricted {
+            let bodyExcerpt = extractPlainBodyExcerpt(from: html)
+            if !bodyExcerpt.isEmpty {
+                desc = [desc, bodyExcerpt].compactMap { $0 }.joined(separator: "\n")
+            }
+        }
         return (title, desc, imageUrl, isRestricted && (desc?.count ?? 0) < 80)
+    }
+
+    private func extractPlainBodyExcerpt(from html: String) -> String {
+        guard let pRegex = try? NSRegularExpression(pattern: #"<p\b[^>]*>([\s\S]{15,600}?)</p>"#, options: [.caseInsensitive]) else {
+            return ""
+        }
+        let range = NSRange(html.startIndex..., in: html)
+        var paragraphs: [String] = []
+        for match in pRegex.matches(in: html, range: range).prefix(12) where match.numberOfRanges > 1 {
+            guard let r = Range(match.range(at: 1), in: html) else { continue }
+            let stripped = String(html[r])
+                .replacingOccurrences(of: #"<[^>]+>"#, with: " ", options: .regularExpression)
+                .replacingOccurrences(of: #"\s+"#, with: " ", options: .regularExpression)
+            let decoded = decodeHTMLEntities(stripped)
+            if decoded.count >= 12 {
+                paragraphs.append(decoded)
+            }
+        }
+        return String(paragraphs.joined(separator: "\n").prefix(1200))
     }
 
     private func extractMetaContent(in html: String, property: String? = nil, name: String? = nil) -> String? {

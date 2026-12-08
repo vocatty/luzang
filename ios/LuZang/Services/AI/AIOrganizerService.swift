@@ -617,6 +617,9 @@ actor AIOrganizerService {
         if let contact = existingPlace?.contactInfo?.trimmingCharacters(in: .whitespacesAndNewlines), !contact.isEmpty {
             let phoneOnly = contact.components(separatedBy: "/").first?.trimmingCharacters(in: .whitespacesAndNewlines) ?? contact
             if phoneOnly.range(of: #"\d{6,}"#, options: .regularExpression) != nil {
+                if let addr = existingPlace?.address?.trimmingCharacters(in: .whitespacesAndNewlines), !addr.isEmpty {
+                    queries.append([phoneOnly, addr, regionSuffix].filter { !$0.isEmpty }.joined(separator: " "))
+                }
                 queries.append(regionSuffix.isEmpty ? phoneOnly : "\(phoneOnly) \(regionSuffix)")
                 queries.append(phoneOnly)
             }
@@ -674,9 +677,16 @@ actor AIOrganizerService {
         if let poiName = first.name?.trimmingCharacters(in: .whitespacesAndNewlines), !poiName.isEmpty {
             if needsName {
                 updated.originalName = poiName
-            }
-            if ["未命名收藏", "照片／截圖收藏"].contains(updated.title) || updated.title.count <= 4 {
                 updated.title = poiName
+            } else if ["未命名收藏", "照片／截圖收藏"].contains(updated.title) || updated.title.count <= 4 {
+                updated.title = poiName
+            }
+            if updated.detailedGuide.contains("- **店名／名稱**：") {
+                updated.detailedGuide = updated.detailedGuide.replacingOccurrences(
+                    of: #"- \*\*店名／名稱\*\*：[^\n]+"#,
+                    with: "- **店名／名稱**：\(poiName)",
+                    options: .regularExpression
+                )
             }
         }
 

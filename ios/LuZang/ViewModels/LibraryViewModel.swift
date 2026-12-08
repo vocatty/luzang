@@ -319,7 +319,7 @@ final class LibraryViewModel: ObservableObject {
         let sharedUrl = comps.queryItems?.first(where: { $0.name == "url" })?.value
         let sharedText = comps.queryItems?.first(where: { $0.name == "text" })?.value
         if (sharedUrl ?? "").isEmpty && (sharedText ?? "").isEmpty { return }
-        await addNewItem(url: sharedUrl, pastedText: sharedText, imagesData: [], collectionIds: [])
+        await addNewItem(url: sharedUrl, text: sharedText, imagesData: [], collectionIds: [])
     }
 
     func deduplicateNow() {

@@ -71,7 +71,7 @@ actor AIOrganizerService {
             evidenceParts.append("【貼上內文】\n\(pasted)")
         }
         if !ocrText.isEmpty {
-            evidenceParts.append("【本機 Vision OCR 原文辨識（保留原字）】\n\(ocrText)")
+            evidenceParts.append("【本機 Vision OCR 多語原文辨識（保留原字）】\n\(ocrText)")
         }
         let combined = evidenceParts.joined(separator: "\n\n")
 
@@ -109,11 +109,15 @@ actor AIOrganizerService {
         return await enrichWithMapKit(item!)
     }
 
-    // MARK: - Apple Vision 本機離線 OCR（完全免費，支援中／日／英／韓）
+    // MARK: - Apple Vision 本機離線 OCR（完全免費，自動偵測多國語言）
 
     func runVisionOCR(imagesData: [Data]) async -> String {
         guard !imagesData.isEmpty else { return "" }
         var texts: [String] = []
+        let preferredLanguages = [
+            "zh-Hant", "zh-Hans", "ja-JP", "en-US", "ko-KR",
+            "th-TH", "vi-VN", "fr-FR", "de-DE", "es-ES", "it-IT", "pt-BR"
+        ]
         for data in imagesData.prefix(4) {
             guard let cgImage = UIImage(data: data)?.cgImage else { continue }
             let recognized = await withCheckedContinuation { (cont: CheckedContinuation<String, Never>) in
@@ -123,8 +127,19 @@ actor AIOrganizerService {
                     cont.resume(returning: lines.joined(separator: "\n"))
                 }
                 req.recognitionLevel = .accurate
-                req.recognitionLanguages = ["zh-Hant", "ja-JP", "en-US", "ko-KR"]
+                req.automaticallyDetectsLanguage = true
                 req.usesLanguageCorrection = true
+                if let supported = try? req.supportedRecognitionLanguages(), !supported.isEmpty {
+                    var ordered: [String] = []
+                    var seen = Set<String>()
+                    for lang in preferredLanguages + supported where supported.contains(lang) && !seen.contains(lang) {
+                        ordered.append(lang)
+                        seen.insert(lang)
+                    }
+                    req.recognitionLanguages = ordered
+                } else {
+                    req.recognitionLanguages = preferredLanguages
+                }
                 let handler = VNImageRequestHandler(cgImage: cgImage, options: [:])
                 try? handler.perform([req])
             }
@@ -317,7 +332,9 @@ actor AIOrganizerService {
         guard ["美食餐廳", "旅遊景點", "伴手禮購物"].contains(item.category) else { return item }
         if item.placeInfo?.latitude != nil && item.placeInfo?.longitude != nil { return item }
 
-        let target = item.placeInfo?.address ?? item.souvenirInfo?.whereToBuy ?? item.originalName ?? item.title
+        let explicitTarget = item.placeInfo?.address ?? item.souvenirInfo?.whereToBuy ?? item.originalName
+        if explicitTarget == nil && !item.subItems.isEmpty { return item }
+        let target = explicitTarget ?? item.title
         let query = [target, item.city, item.country].compactMap { $0 }.joined(separator: " ")
         guard !query.trimmingCharacters(in: .whitespaces).isEmpty else { return item }
 
@@ -455,17 +472,52 @@ actor AIOrganizerService {
         let firstLine = combinedText.split(separator: "\n").map(String.init).first(where: { !$0.hasPrefix("【") && !$0.isEmpty })
         let title = webTitle ?? firstLine.map { String($0.prefix(60)) } ?? (archivedImages.isEmpty ? (url ?? "未命名收藏") : "照片／截圖收藏")
 
+        let originalName = extractOriginalName(from: title + "\n" + String(combinedText.prefix(400)))
         let payment = firstRegexMatch(in: combinedText, pattern: #"(?:付款方式|支付方式)[：:]\s*([^\n]+)"#)
-            ?? firstRegexMatch(in: combinedText, pattern: #"(只收現金|僅收現金|可刷卡[^\n，。]*|支援\s*(?:刷卡|Suica|Apple Pay)[^\n，。]*)"#)
+            ?? firstRegexMatch(in: combinedText, pattern: #"(只收現金|僅收現金|可刷卡[^\n，,。)）;；]*|支援\s*(?:刷卡|Suica|ICOCA|PayPay|Apple Pay)[^\n，,。)）;；]*)"#)
         let seasonal = firstRegexMatch(in: combinedText, pattern: #"(?:適合季節|限定期間|季節限定|期間限定)[：:]\s*([^\n]+)"#)
-            ?? firstRegexMatch(in: combinedText, pattern: #"((?:春|夏|秋|冬|櫻花|楓葉|草莓|期間|季節)限定[^\n，。]*)"#)
+            ?? firstRegexMatch(in: combinedText, pattern: #"((?:春|夏|秋|冬|櫻花|楓葉|草莓|期間|季節|數量)限定[^\n，,。)）;；]*)"#)
         let address = firstRegexMatch(in: combinedText, pattern: #"(?:地址|住所|地點)[：:]\s*([^\n]+)"#)
         let hours = firstRegexMatch(in: combinedText, pattern: #"(?:營業時間|開放時間)[：:]\s*([^\n]+)"#)
         let price = firstRegexMatch(in: combinedText, pattern: #"(?:價位|售價|價格|門票)[：:]\s*([^\n]+)"#)
+        let subItems = extractSubItems(from: combinedText, defaultCategory: category, defaultCity: detectedCity)
 
-        let guide = combinedText.isEmpty
-            ? "### 內容待補充\n此連結受反爬蟲或登入牆限制，建議點擊「補傳截圖或貼文文字」補齊詳細防失效介紹。"
-            : "### 完整內容整理與防失效紀錄\n\(combinedText)"
+        var highlights: [String] = []
+        for rawLine in combinedText.split(separator: "\n") {
+            let trimmed = rawLine.trimmingCharacters(in: .whitespacesAndNewlines)
+            if let first = trimmed.first, ["-", "•", "・", "★", "☆", "✅", "👉", "🔥"].contains(first), trimmed.count > 4 {
+                highlights.append(String(trimmed.dropFirst()).trimmingCharacters(in: .whitespaces))
+            }
+            if highlights.count >= 5 { break }
+        }
+
+        var warnings: [String] = []
+        let warnKeywords = ["只收現金", "僅收現金", "排隊", "預約", "公休", "冷藏", "液體", "肉類", "檢疫", "提早售完", "限量"]
+        for kw in warnKeywords {
+            if let matchLine = combinedText.split(separator: "\n").map({ $0.trimmingCharacters(in: .whitespaces) }).first(where: { $0.contains(kw) && $0.count <= 140 }) {
+                if !warnings.contains(matchLine) { warnings.append(matchLine) }
+            }
+            if warnings.count >= 5 { break }
+        }
+
+        var guideParts: [String] = ["### 重點總覽\n**\(title)**"]
+        if !subItems.isEmpty {
+            let listText = subItems.prefix(12).map { "- **\($0.title)**：\($0.summary)" }.joined(separator: "\n")
+            guideParts.append("### 合輯收錄項目（共 \(subItems.count) 項）\n\(listText)")
+        }
+        if combinedText.isEmpty {
+            guideParts.append("### 內容待補充\n此連結受反爬蟲或登入牆限制，建議點擊「補傳截圖或貼文文字」補齊詳細防失效介紹。")
+        } else {
+            guideParts.append("### 完整內容整理與防失效紀錄\n\(String(combinedText.prefix(2400)))")
+        }
+        let guide = guideParts.joined(separator: "\n\n")
+
+        var provenance: [String: String] = [:]
+        if address != nil { provenance["address"] = "original" }
+        if hours != nil { provenance["openingHours"] = "original" }
+        if price != nil { provenance["priceRange"] = "original" }
+        if payment != nil { provenance["paymentMethods"] = "original" }
+        if seasonal != nil { provenance["seasonalNote"] = "original" }
 
         let placeInfo = PlaceInfo(
             address: address,
@@ -480,7 +532,7 @@ actor AIOrganizerService {
 
         return SavedItem(
             title: title,
-            originalName: nil,
+            originalName: originalName,
             category: category,
             country: detectedCountry,
             city: detectedCity,
@@ -489,8 +541,12 @@ actor AIOrganizerService {
             completeness: scrapeIncomplete ? "needs_supplement" : "complete",
             supplementReason: scrapeIncomplete ? "原社群連結受登入牆限制，建議補傳截圖或貼文內文以補齊完整介紹。" : nil,
             detailedGuide: guide,
+            highlights: highlights,
+            warnings: warnings,
             placeInfo: placeInfo,
             souvenirInfo: souvenirInfo,
+            subItems: subItems,
+            fieldProvenance: provenance,
             sourceUrl: url,
             sourcePlatform: platform,
             rawArchiveText: combinedText.isEmpty ? nil : combinedText,
@@ -577,6 +633,59 @@ actor AIOrganizerService {
         let renderer = UIGraphicsImageRenderer(size: newSize)
         let resized = renderer.image { _ in img.draw(in: CGRect(origin: .zero, size: newSize)) }
         return resized.jpegData(compressionQuality: 0.82) ?? raw
+    }
+
+    private func extractOriginalName(from text: String) -> String? {
+        guard let regex = try? NSRegularExpression(pattern: #"[（(]([^()（）\n]{2,45})[)）]"#),
+              let foreignRegex = try? NSRegularExpression(pattern: #"[A-Za-z\u3040-\u30FF\uAC00-\uD7AF]"#) else {
+            return nil
+        }
+        let range = NSRange(text.startIndex..., in: text)
+        for match in regex.matches(in: text, range: range) where match.numberOfRanges > 1 {
+            guard let r = Range(match.range(at: 1), in: text) else { continue }
+            let candidate = String(text[r]).trimmingCharacters(in: .whitespacesAndNewlines)
+            if candidate.lowercased().hasPrefix("http") { continue }
+            let cRange = NSRange(candidate.startIndex..., in: candidate)
+            if foreignRegex.firstMatch(in: candidate, range: cRange) != nil {
+                return candidate
+            }
+        }
+        return nil
+    }
+
+    private func extractSubItems(from text: String, defaultCategory: String, defaultCity: String?) -> [SubItem] {
+        let markerPattern = #"(?:^|[\s：:，,;；])(?<!\d)(?:(?:\d{1,2})[\.、\)\]]|[①②③④⑤⑥⑦⑧⑨⑩]|Top\s*\d+|No\.?\s*\d+)\s*"#
+        guard let regex = try? NSRegularExpression(pattern: markerPattern, options: [.caseInsensitive]) else { return [] }
+        let nsText = text as NSString
+        let matches = regex.matches(in: text, range: NSRange(location: 0, length: nsText.length))
+        guard matches.count >= 2 else { return [] }
+
+        var subItems: [SubItem] = []
+        for (idx, match) in matches.prefix(20).enumerated() {
+            let startLoc = match.range.location + match.range.length
+            let endLoc = idx + 1 < matches.count ? matches[idx + 1].range.location : nsText.length
+            guard endLoc > startLoc else { continue }
+            let chunk = nsText.substring(with: NSRange(location: startLoc, length: endLoc - startLoc))
+                .trimmingCharacters(in: CharacterSet(charactersIn: " ：:-\r\n"))
+            let lines = chunk.split(separator: "\n").map { $0.trimmingCharacters(in: .whitespacesAndNewlines) }.filter { !$0.isEmpty }
+            guard let head = lines.first, head.count >= 2 else { continue }
+            let detail = lines.dropFirst().joined(separator: " ")
+            let subText = "\(head) \(detail)"
+            let pay = firstRegexMatch(in: subText, pattern: #"(只收現金|僅收現金|可刷卡[^\n，,。)）;；]*|支援\s*(?:刷卡|Suica|ICOCA|PayPay|Apple Pay)[^\n，,。)）;；]*)"#)
+            let season = firstRegexMatch(in: subText, pattern: #"((?:春|夏|秋|冬|櫻花|楓葉|草莓|期間|季節|數量)限定[^\n，,。)）;；]*)"#)
+            subItems.append(
+                SubItem(
+                    title: String(head.prefix(60)),
+                    originalName: extractOriginalName(from: head),
+                    category: defaultCategory,
+                    summary: detail.isEmpty ? "摘錄自合輯推薦項目「\(head)」，可一鍵轉存獨立卡片補齊地址與詳細資訊。" : String(detail.prefix(240)),
+                    location: defaultCity,
+                    paymentMethods: pay,
+                    seasonalNote: season
+                )
+            )
+        }
+        return DeduplicationService.deduplicateSubItems(subItems)
     }
 
     private func firstRegexMatch(in text: String, pattern: String) -> String? {

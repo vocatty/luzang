@@ -1,4 +1,5 @@
 import SwiftUI
+import UniformTypeIdentifiers
 
 struct SettingsView: View {
     @EnvironmentObject var vm: LibraryViewModel
@@ -9,6 +10,11 @@ struct SettingsView: View {
     @State private var onedriveToken: String = KeychainHelper.load(key: "storage_onedrive_token")
     @State private var customRestToken: String = KeychainHelper.load(key: "storage_custom_rest_token")
     @State private var aiApiKey: String = ""
+
+    @State private var isSigningInOAuth = false
+    @State private var showFileImporter = false
+    @State private var showFileExporter = false
+    @State private var exportDoc: LuZangJSONDocument?
 
     var body: some View {
         NavigationStack {
@@ -24,9 +30,14 @@ struct SettingsView: View {
 
                     switch vm.settings.storageProvider {
                     case .googleDrive:
-                        TextField("Google OAuth Client ID（可選）", text: $vm.settings.googleOAuthClientId)
+                        TextField("Google OAuth Client ID", text: $vm.settings.googleOAuthClientId)
                             .textInputAutocapitalization(.never)
-                        SecureField("Google Drive Access Token（Keychain 安全保存）", text: $googleToken)
+                        oauthSignInBlock(
+                            provider: .googleDrive,
+                            clientId: vm.settings.googleOAuthClientId,
+                            tokenBinding: $googleToken
+                        )
+                        SecureField("或手動貼上 Access Token（選填）", text: $googleToken)
                     case .icloud:
                         Text("將原生同步至 iCloud Drive 的 Documents/\(vm.settings.syncFolderName)/library.json（需 Xcode 啟用 iCloud 權限）。")
                             .font(.caption)
@@ -39,9 +50,23 @@ struct SettingsView: View {
                             .textInputAutocapitalization(.never)
                         SecureField("WebDAV 密碼", text: $webdavPassword)
                     case .dropbox:
-                        SecureField("Dropbox Access Token", text: $dropboxToken)
+                        TextField("Dropbox App Key (Client ID)", text: $vm.settings.dropboxClientId)
+                            .textInputAutocapitalization(.never)
+                        oauthSignInBlock(
+                            provider: .dropbox,
+                            clientId: vm.settings.dropboxClientId,
+                            tokenBinding: $dropboxToken
+                        )
+                        SecureField("或手動貼上 Dropbox Access Token（選填）", text: $dropboxToken)
                     case .onedrive:
-                        SecureField("OneDrive Graph Access Token", text: $onedriveToken)
+                        TextField("OneDrive Azure App Client ID", text: $vm.settings.onedriveClientId)
+                            .textInputAutocapitalization(.never)
+                        oauthSignInBlock(
+                            provider: .onedrive,
+                            clientId: vm.settings.onedriveClientId,
+                            tokenBinding: $onedriveToken
+                        )
+                        SecureField("或手動貼上 OneDrive Access Token（選填）", text: $onedriveToken)
                     case .customRest:
                         TextField("自訂儲存 URL (GET/PUT JSON)", text: $vm.settings.customRestUrl)
                             .keyboardType(.URL)
@@ -90,7 +115,24 @@ struct SettingsView: View {
                     Text("AI 分類引擎（免 Key 本機免費優先・可選填各家 API Key）")
                 }
 
-                // 區塊 3：選填無狀態解析後端與一鍵去重
+                // 區塊 3：檔案 App 萬用同步（支援任意已掛載雲端硬碟）
+                Section {
+                    Button("📂 從檔案 App 雙向同步（選取 library.json）") {
+                        showFileImporter = true
+                    }
+                    Button("📤 匯出 library.json 備份至檔案 App") {
+                        if let data = vm.exportBundleData() {
+                            exportDoc = LuZangJSONDocument(data: data)
+                            showFileExporter = true
+                        }
+                    }
+                } header: {
+                    Text("萬用檔案同步（免 Client ID・支援任意雲端硬碟）")
+                } footer: {
+                    Text("只要 iPhone 已安裝 Google Drive、OneDrive、Dropbox、MEGA、pCloud 或 Box App，即可透過系統「檔案」直接對齊合併 library.json。")
+                }
+
+                // 區塊 4：選填無狀態解析後端與一鍵去重
                 Section {
                     TextField("無狀態解析服務位址（選填，如 http://192.168.1.10:8000）", text: $vm.settings.backendParserUrl)
                         .keyboardType(.URL)
@@ -110,6 +152,71 @@ struct SettingsView: View {
             .onAppear {
                 aiApiKey = KeychainHelper.load(key: "ai_api_key_\(vm.settings.aiProvider.rawValue)")
             }
+            .fileImporter(
+                isPresented: $showFileImporter,
+                allowedContentTypes: [.json],
+                allowsMultipleSelection: false
+            ) { result in
+                if case .success(let urls) = result, let url = urls.first {
+                    Task { await vm.syncWithFilesApp(url: url) }
+                }
+            }
+            .fileExporter(
+                isPresented: $showFileExporter,
+                document: exportDoc,
+                contentType: .json,
+                defaultFilename: "library.json"
+            ) { result in
+                switch result {
+                case .success:
+                    vm.showToast("已匯出 library.json")
+                case .failure(let err):
+                    vm.showToast("匯出失敗：\(err.localizedDescription)")
+                }
+            }
+        }
+    }
+
+    @ViewBuilder
+    private func oauthSignInBlock(
+        provider: OAuthDriveProvider,
+        clientId: String,
+        tokenBinding: Binding<String>
+    ) -> some View {
+        let redirectHint = provider.redirectURI(scheme: vm.settings.googleRedirectScheme)
+        VStack(alignment: .leading, spacing: 6) {
+            Button {
+                Task {
+                    isSigningInOAuth = true
+                    defer { isSigningInOAuth = false }
+                    do {
+                        let token = try await OAuthPKCEService.shared.signIn(
+                            provider: provider,
+                            clientId: clientId,
+                            redirectScheme: vm.settings.googleRedirectScheme
+                        )
+                        tokenBinding.wrappedValue = token
+                        vm.saveToDisk()
+                        vm.showToast("已完成 \(provider.displayName) 授權登入！")
+                    } catch {
+                        vm.showToast(error.localizedDescription)
+                    }
+                }
+            } label: {
+                HStack {
+                    Text(isSigningInOAuth ? "登入授權中..." : "🔐 一鍵登入 \(provider.displayName) 授權")
+                    Spacer()
+                    if !tokenBinding.wrappedValue.isEmpty {
+                        Text("已授權").font(.caption).foregroundStyle(.green)
+                    }
+                }
+            }
+            .disabled(isSigningInOAuth)
+
+            Text("Redirect URI：\(redirectHint)")
+                .font(.caption2)
+                .foregroundStyle(.secondary)
+                .textSelection(.enabled)
         }
     }
 
@@ -123,5 +230,22 @@ struct SettingsView: View {
             KeychainHelper.save(aiApiKey, key: "ai_api_key_\(vm.settings.aiProvider.rawValue)")
         }
         vm.saveToDisk()
+    }
+}
+
+struct LuZangJSONDocument: FileDocument {
+    static var readableContentTypes: [UTType] { [.json] }
+    var data: Data
+
+    init(data: Data = Data()) {
+        self.data = data
+    }
+
+    init(configuration: ReadConfiguration) throws {
+        self.data = configuration.file.regularFileContents ?? Data()
+    }
+
+    func fileWrapper(configuration: WriteConfiguration) throws -> FileWrapper {
+        FileWrapper(regularFileWithContents: data)
     }
 }

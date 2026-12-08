@@ -190,8 +190,7 @@ struct ItemDetailView: View {
                 VStack(alignment: .leading, spacing: 6) {
                     Text("📖 完整詳盡中文介紹（防失效獨立閱讀版）")
                         .font(.headline)
-                    Text(item.detailedGuide)
-                        .font(.body)
+                    markdownGuideView(item.detailedGuide)
                         .padding(14)
                         .frame(maxWidth: .infinity, alignment: .leading)
                         .background(Color(.secondarySystemBackground), in: RoundedRectangle(cornerRadius: 14))
@@ -280,27 +279,78 @@ struct ItemDetailView: View {
     }
 
     private func saveEdits(_ item: SavedItem) {
+        let prevAddr = (item.placeInfo?.address ?? item.souvenirInfo?.whereToBuy ?? "").trimmingCharacters(in: .whitespacesAndNewlines)
+        let prevPay = (item.placeInfo?.paymentMethods ?? item.souvenirInfo?.paymentMethods ?? "").trimmingCharacters(in: .whitespacesAndNewlines)
+        let prevSeason = (item.placeInfo?.seasonalNote ?? item.souvenirInfo?.seasonalNote ?? "").trimmingCharacters(in: .whitespacesAndNewlines)
+
+        let nextAddr = draftAddress.trimmingCharacters(in: .whitespacesAndNewlines)
+        let nextPay = draftPayment.trimmingCharacters(in: .whitespacesAndNewlines)
+        let nextSeason = draftSeasonal.trimmingCharacters(in: .whitespacesAndNewlines)
+
         var copy = item
         copy.title = draftTitle.trimmingCharacters(in: .whitespacesAndNewlines)
         copy.originalName = draftOriginalName.isEmpty ? nil : draftOriginalName
         copy.detailedGuide = draftGuide
         var place = copy.placeInfo ?? PlaceInfo()
-        place.address = draftAddress.isEmpty ? nil : draftAddress
-        place.paymentMethods = draftPayment.isEmpty ? nil : draftPayment
-        place.seasonalNote = draftSeasonal.isEmpty ? nil : draftSeasonal
+        place.address = nextAddr.isEmpty ? nil : nextAddr
+        place.paymentMethods = nextPay.isEmpty ? nil : nextPay
+        place.seasonalNote = nextSeason.isEmpty ? nil : nextSeason
         copy.placeInfo = place
         if copy.category == "伴手禮購物" {
             var suv = copy.souvenirInfo ?? SouvenirInfo()
-            suv.whereToBuy = draftAddress.isEmpty ? nil : draftAddress
-            suv.paymentMethods = draftPayment.isEmpty ? nil : draftPayment
-            suv.seasonalNote = draftSeasonal.isEmpty ? nil : draftSeasonal
+            suv.whereToBuy = nextAddr.isEmpty ? nil : nextAddr
+            suv.paymentMethods = nextPay.isEmpty ? nil : nextPay
+            suv.seasonalNote = nextSeason.isEmpty ? nil : nextSeason
             copy.souvenirInfo = suv
         }
-        copy.fieldProvenance["address"] = "user_edited"
-        copy.fieldProvenance["paymentMethods"] = "user_edited"
-        copy.fieldProvenance["seasonalNote"] = "user_edited"
+        if nextAddr != prevAddr {
+            if nextAddr.isEmpty { copy.fieldProvenance.removeValue(forKey: "address") }
+            else { copy.fieldProvenance["address"] = "user_edited" }
+        }
+        if nextPay != prevPay {
+            if nextPay.isEmpty { copy.fieldProvenance.removeValue(forKey: "paymentMethods") }
+            else { copy.fieldProvenance["paymentMethods"] = "user_edited" }
+        }
+        if nextSeason != prevSeason {
+            if nextSeason.isEmpty { copy.fieldProvenance.removeValue(forKey: "seasonalNote") }
+            else { copy.fieldProvenance["seasonalNote"] = "user_edited" }
+        }
         vm.updateItem(copy)
         vm.showToast("已儲存修改")
+    }
+
+    @ViewBuilder
+    private func markdownGuideView(_ markdown: String) -> some View {
+        let lines = markdown.replacingOccurrences(of: "\r\n", with: "\n").components(separatedBy: "\n")
+        VStack(alignment: .leading, spacing: 6) {
+            ForEach(Array(lines.enumerated()), id: \.offset) { _, rawLine in
+                let line = rawLine.trimmingCharacters(in: .whitespaces)
+                if line.isEmpty {
+                    Spacer().frame(height: 2)
+                } else if line == "---" || line == "***" {
+                    Divider()
+                } else if line.hasPrefix("### ") {
+                    Text(String(line.dropFirst(4)))
+                        .font(.subheadline.weight(.bold))
+                        .padding(.top, 4)
+                } else if line.hasPrefix("## ") {
+                    Text(String(line.dropFirst(3)))
+                        .font(.headline.weight(.bold))
+                        .padding(.top, 4)
+                } else if line.hasPrefix("# ") {
+                    Text(String(line.dropFirst(2)))
+                        .font(.title3.weight(.bold))
+                        .padding(.top, 4)
+                } else if let attr = try? AttributedString(
+                    markdown: line,
+                    options: AttributedString.MarkdownParsingOptions(interpretedSyntax: .inlineOnlyPreservingWhitespace)
+                ) {
+                    Text(attr).font(.body)
+                } else {
+                    Text(line).font(.body)
+                }
+            }
+        }
     }
 
     @ViewBuilder

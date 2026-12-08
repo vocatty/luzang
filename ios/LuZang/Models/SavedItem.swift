@@ -183,6 +183,8 @@ struct AppSettings: Codable {
     var storageProvider: StorageProviderKind = .googleDrive
     var syncFolderName: String = "LuZang"
     var googleOAuthClientId: String = ""
+    var dropboxClientId: String = ""
+    var onedriveClientId: String = ""
     var googleRedirectScheme: String = "luzang"
     var webdavUrl: String = ""
     var webdavUsername: String = ""
@@ -192,6 +194,25 @@ struct AppSettings: Codable {
     var aiModel: String = ""
     var customAIBaseUrl: String = ""
     var backendParserUrl: String = ""
+
+    init() {}
+
+    init(from decoder: Decoder) throws {
+        let c = try decoder.container(keyedBy: CodingKeys.self)
+        storageProvider = try c.decodeIfPresent(StorageProviderKind.self, forKey: .storageProvider) ?? .googleDrive
+        syncFolderName = try c.decodeIfPresent(String.self, forKey: .syncFolderName) ?? "LuZang"
+        googleOAuthClientId = try c.decodeIfPresent(String.self, forKey: .googleOAuthClientId) ?? ""
+        dropboxClientId = try c.decodeIfPresent(String.self, forKey: .dropboxClientId) ?? ""
+        onedriveClientId = try c.decodeIfPresent(String.self, forKey: .onedriveClientId) ?? ""
+        googleRedirectScheme = try c.decodeIfPresent(String.self, forKey: .googleRedirectScheme) ?? "luzang"
+        webdavUrl = try c.decodeIfPresent(String.self, forKey: .webdavUrl) ?? ""
+        webdavUsername = try c.decodeIfPresent(String.self, forKey: .webdavUsername) ?? ""
+        customRestUrl = try c.decodeIfPresent(String.self, forKey: .customRestUrl) ?? ""
+        aiProvider = try c.decodeIfPresent(AIProviderKind.self, forKey: .aiProvider) ?? .onDeviceFree
+        aiModel = try c.decodeIfPresent(String.self, forKey: .aiModel) ?? ""
+        customAIBaseUrl = try c.decodeIfPresent(String.self, forKey: .customAIBaseUrl) ?? ""
+        backendParserUrl = try c.decodeIfPresent(String.self, forKey: .backendParserUrl) ?? ""
+    }
 }
 
 /// 敏感憑證（API Key、Access Token、WebDAV 密碼）僅存於 iOS Keychain，絕不寫入雲端同步檔。

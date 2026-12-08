@@ -53,7 +53,8 @@ actor CloudSyncService {
     // MARK: - 1. Google Drive（預設，與電腦 Web 端 100% 互通）
 
     private func syncGoogleDrive(localBundle: LibraryBundle, settings: AppSettings) async throws -> SyncResult {
-        let token = KeychainHelper.load(key: "storage_google_access_token")
+        let token = await OAuthPKCEService.refreshTokenIfNeeded(provider: .googleDrive, clientId: settings.googleOAuthClientId)
+            ?? KeychainHelper.load(key: "storage_google_access_token")
         guard !token.isEmpty else {
             throw SyncError.missingCredential("請先在設定頁完成 Google Drive 登入授權或填入 Access Token。")
         }
@@ -217,8 +218,9 @@ actor CloudSyncService {
     // MARK: - 4. Dropbox / OneDrive / 自訂 REST
 
     private func syncDropbox(localBundle: LibraryBundle, settings: AppSettings) async throws -> SyncResult {
-        let token = KeychainHelper.load(key: "storage_dropbox_token")
-        guard !token.isEmpty else { throw SyncError.missingCredential("請在設定頁填入 Dropbox Access Token。") }
+        let token = await OAuthPKCEService.refreshTokenIfNeeded(provider: .dropbox, clientId: settings.dropboxClientId)
+            ?? KeychainHelper.load(key: "storage_dropbox_token")
+        guard !token.isEmpty else { throw SyncError.missingCredential("請在設定頁完成 Dropbox 登入或填入 Access Token。") }
         let path = "/\(settings.syncFolderName.isEmpty ? "LuZang" : settings.syncFolderName)/library.json"
 
         var remote = LibraryBundle()
@@ -247,8 +249,9 @@ actor CloudSyncService {
     }
 
     private func syncOneDrive(localBundle: LibraryBundle, settings: AppSettings) async throws -> SyncResult {
-        let token = KeychainHelper.load(key: "storage_onedrive_token")
-        guard !token.isEmpty else { throw SyncError.missingCredential("請在設定頁填入 OneDrive Graph Access Token。") }
+        let token = await OAuthPKCEService.refreshTokenIfNeeded(provider: .onedrive, clientId: settings.onedriveClientId)
+            ?? KeychainHelper.load(key: "storage_onedrive_token")
+        guard !token.isEmpty else { throw SyncError.missingCredential("請在設定頁完成 OneDrive 登入或填入 Graph Access Token。") }
         let folder = settings.syncFolderName.isEmpty ? "LuZang" : settings.syncFolderName
         guard let endpoint = URL(string: "https://graph.microsoft.com/v1.0/me/drive/root:/\(folder)/library.json:/content") else {
             throw SyncError.remoteFailure("OneDrive 路徑格式錯誤")
@@ -302,6 +305,28 @@ actor CloudSyncService {
             throw SyncError.remoteFailure("自訂儲存空間寫入失敗")
         }
         return SyncResult(bundle: merged, dedupRemovedCount: removed, message: "已同步至自訂雲端空間")
+    }
+
+    // MARK: - 5. iOS 檔案 App 萬用雙向同步（支援任何掛載於 Files App 的雲端空間）
+
+    func syncWithLocalFile(url: URL, localBundle: LibraryBundle) throws -> SyncResult {
+        let accessed = url.startAccessingSecurityScopedResource()
+        defer { if accessed { url.stopAccessingSecurityScopedResource() } }
+
+        var remote = LibraryBundle()
+        if let data = try? Data(contentsOf: url),
+           let decoded = try? JSONDecoder().decode(LibraryBundle.self, from: data) {
+            remote = decoded
+        }
+
+        let (merged, removed) = mergeBundles(local: localBundle, remote: remote)
+        let payload = try encodePrettyJSON(merged)
+        try payload.write(to: url, options: [.atomic])
+        return SyncResult(bundle: merged, dedupRemovedCount: removed, message: "已與「\(url.lastPathComponent)」完成雙向合併同步")
+    }
+
+    func encodePrettyBundle(_ bundle: LibraryBundle) throws -> Data {
+        try encodePrettyJSON(bundle)
     }
 
     // MARK: - 合併與自動去重

@@ -294,6 +294,42 @@ final class LibraryViewModel: ObservableObject {
         }
     }
 
+    func syncWithFilesApp(url: URL) async {
+        isProcessing = true
+        defer { isProcessing = false }
+        let localBundle = LibraryBundle(
+            schemaVersion: 1,
+            updatedAt: ISO8601DateFormatter().string(from: Date()),
+            items: items,
+            collections: collections,
+            categories: categories
+        )
+        do {
+            let result = try await syncService.syncWithLocalFile(url: url, localBundle: localBundle)
+            items = result.bundle.items
+            collections = result.bundle.collections
+            categories = result.bundle.categories
+            saveToDisk()
+            let extra = result.dedupRemovedCount > 0 ? "（自動去重 \(result.dedupRemovedCount) 筆）" : ""
+            showToast("\(result.message)\(extra)")
+        } catch {
+            showToast("檔案同步失敗：\(error.localizedDescription)")
+        }
+    }
+
+    func exportBundleData() -> Data? {
+        let localBundle = LibraryBundle(
+            schemaVersion: 1,
+            updatedAt: ISO8601DateFormatter().string(from: Date()),
+            items: items,
+            collections: collections,
+            categories: categories
+        )
+        let encoder = JSONEncoder()
+        encoder.outputFormatting = [.prettyPrinted, .sortedKeys]
+        return try? encoder.encode(localBundle)
+    }
+
     private static func starterDemoItems() -> [SavedItem] {
         [
             SavedItem(

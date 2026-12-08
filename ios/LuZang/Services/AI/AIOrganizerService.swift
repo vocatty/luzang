@@ -112,7 +112,10 @@ actor AIOrganizerService {
         if let activeVideoURL {
             let hasCaptions = (webMeta.description ?? "").contains("【影片字幕重點】")
             if !hasCaptions {
-                speechTranscript = await transcribeVideoSpeech(from: activeVideoURL)
+                let hintText = [webMeta.title, webMeta.description, pastedText, ocrText]
+                    .compactMap { $0 }
+                    .joined(separator: "\n")
+                speechTranscript = await transcribeVideoSpeech(from: activeVideoURL, hintText: hintText)
             }
         }
 
@@ -729,7 +732,7 @@ actor AIOrganizerService {
         return frames
     }
 
-    private func transcribeVideoSpeech(from videoURL: URL) async -> String {
+    private func transcribeVideoSpeech(from videoURL: URL, hintText: String) async -> String {
         let currentStatus = SFSpeechRecognizer.authorizationStatus()
         let authorized: Bool
         if currentStatus == .authorized {
@@ -745,21 +748,76 @@ actor AIOrganizerService {
         }
         guard authorized else { return "" }
 
-        let candidateLocales: [Locale] = [
-            Locale.current,
-            Locale(identifier: "zh-TW"),
-            Locale(identifier: "ja-JP"),
-            Locale(identifier: "en-US")
-        ]
-        var chosenRecognizer: SFSpeechRecognizer?
-        for loc in candidateLocales {
-            if let rec = SFSpeechRecognizer(locale: loc), rec.isAvailable {
-                chosenRecognizer = rec
+        let supported = SFSpeechRecognizer.supportedLocales()
+        var orderedLocales: [Locale] = []
+        var seenIds = Set<String>()
+
+        func appendLocaleIfSupported(_ locale: Locale) {
+            let id = locale.identifier
+            if supported.contains(locale) {
+                if seenIds.insert(id).inserted { orderedLocales.append(locale) }
+                return
+            }
+            let langCode = locale.language.languageCode?.identifier ?? ""
+            if !langCode.isEmpty,
+               let matched = supported.first(where: { ($0.language.languageCode?.identifier ?? "") == langCode }) {
+                if seenIds.insert(matched.identifier).inserted { orderedLocales.append(matched) }
+            }
+        }
+
+        let trimmedHint = hintText.trimmingCharacters(in: .whitespacesAndNewlines)
+        if !trimmedHint.isEmpty {
+            let recognizer = NLLanguageRecognizer()
+            recognizer.processString(String(trimmedHint.prefix(600)))
+            let hypotheses = recognizer.languageHypotheses(withMaximum: 3)
+                .sorted { $0.value > $1.value }
+            for (lang, confidence) in hypotheses where confidence >= 0.15 {
+                let rawCode = lang.rawValue
+                if rawCode == "zh-Hant" {
+                    appendLocaleIfSupported(Locale(identifier: "zh-TW"))
+                    appendLocaleIfSupported(Locale(identifier: "zh-HK"))
+                } else if rawCode == "zh-Hans" {
+                    appendLocaleIfSupported(Locale(identifier: "zh-CN"))
+                } else {
+                    appendLocaleIfSupported(Locale(identifier: rawCode))
+                }
+            }
+        }
+
+        appendLocaleIfSupported(Locale.current)
+        for pref in Locale.preferredLanguages.prefix(3) {
+            appendLocaleIfSupported(Locale(identifier: pref))
+        }
+        for fallbackId in ["zh-TW", "ja-JP", "ko-KR", "en-US", "th-TH", "vi-VN", "fr-FR", "es-ES", "de-DE", "it-IT", "id-ID"] {
+            appendLocaleIfSupported(Locale(identifier: fallbackId))
+        }
+
+        let availableRecognizers = orderedLocalizers(from: orderedLocales)
+        var bestResult = ""
+        for recognizer in availableRecognizers.prefix(2) {
+            let transcript = await runSpeechRecognition(videoURL: videoURL, recognizer: recognizer, timeoutSeconds: 12)
+            if transcript.count > bestResult.count {
+                bestResult = transcript
+            }
+            if bestResult.count >= 12 {
                 break
             }
         }
-        guard let recognizer = chosenRecognizer else { return "" }
+        return bestResult
+    }
 
+    private func orderedLocalizers(from locales: [Locale]) -> [SFSpeechRecognizer] {
+        var list: [SFSpeechRecognizer] = []
+        for loc in locales {
+            if let rec = SFSpeechRecognizer(locale: loc), rec.isAvailable {
+                list.append(rec)
+            }
+            if list.count >= 4 { break }
+        }
+        return list
+    }
+
+    private func runSpeechRecognition(videoURL: URL, recognizer: SFSpeechRecognizer, timeoutSeconds: TimeInterval) async -> String {
         let request = SFSpeechURLRecognitionRequest(url: videoURL)
         request.shouldReportPartialResults = false
 
@@ -784,7 +842,7 @@ actor AIOrganizerService {
                 }
             }
 
-            DispatchQueue.global(qos: .utility).asyncAfter(deadline: .now() + 18) {
+            DispatchQueue.global(qos: .utility).asyncAfter(deadline: .now() + timeoutSeconds) {
                 task?.cancel()
                 finishOnce("")
             }

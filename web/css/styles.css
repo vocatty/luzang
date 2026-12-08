@@ -700,7 +700,7 @@ html, body {
   height: 100%;
   min-height: 140px;
   max-height: 200px;
-  object-position: left center;
+  object-position: center center;
 }
 
 .cards-list .card-body {
@@ -1063,9 +1063,56 @@ html, body {
   border: 1px solid var(--border);
   border-radius: 14px;
   padding: 16px 18px;
-  white-space: pre-wrap;
   font-size: 14px;
   line-height: 1.75;
+  overflow-wrap: anywhere;
+}
+
+.guide-article h2,
+.guide-article h3,
+.guide-article h4 {
+  margin: 14px 0 6px;
+  font-size: 15px;
+  font-weight: 800;
+  color: var(--text);
+}
+
+.guide-article h2:first-child,
+.guide-article h3:first-child,
+.guide-article h4:first-child {
+  margin-top: 0;
+}
+
+.guide-article p {
+  margin: 0 0 8px;
+}
+
+.guide-article p:last-child {
+  margin-bottom: 0;
+}
+
+.guide-article ul,
+.guide-article ol {
+  margin: 4px 0 10px;
+  padding-left: 20px;
+}
+
+.guide-article li {
+  margin: 2px 0;
+}
+
+.guide-article hr {
+  border: 0;
+  border-top: 1px solid var(--border);
+  margin: 12px 0;
+}
+
+.guide-article code {
+  background: var(--surface);
+  border: 1px solid var(--border);
+  border-radius: 5px;
+  padding: 1px 5px;
+  font-size: 12.5px;
 }
 
 .subitems-box {

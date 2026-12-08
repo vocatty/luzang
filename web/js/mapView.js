@@ -90,8 +90,8 @@ export function renderMapView(items, onOpenDetail) {
 
   if (!mapInstance) {
     mapInstance = window.L.map(mapEl).setView([35.6762, 139.6503], 11);
-    window.L.tileLayer("https://{s}.basemaps.cartocdn.com/rastertiles/voyager/{z}/{x}/{y}{r}.png", {
-      attribution: "&copy; OpenStreetMap &copy; CARTO",
+    window.L.tileLayer("https://tile.openstreetmap.org/{z}/{x}/{y}.png", {
+      attribution: '&copy; <a href="https://www.openstreetmap.org/copyright">OpenStreetMap</a> contributors',
       maxZoom: 19,
     }).addTo(mapInstance);
     markerLayer = window.L.layerGroup().addTo(mapInstance);

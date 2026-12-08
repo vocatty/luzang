@@ -354,6 +354,83 @@ function renderAll() {
 // 卡片詳情檢視 / 手動編輯 / 補件 / 合輯子項目一鍵拆分
 // =========================================================================
 
+function renderInlineMarkdown(escapedText) {
+  return escapedText
+    .replace(/`([^`\n]+)`/g, "<code>$1</code>")
+    .replace(/\*\*([^*\n]+)\*\*/g, "<strong>$1</strong>")
+    .replace(/(^|[^*])\*([^*\n]+)\*/g, "$1<em>$2</em>");
+}
+
+function renderMarkdown(md) {
+  if (!md) return "";
+  const lines = String(md).replace(/\r\n/g, "\n").split("\n");
+  const out = [];
+  let listTag = null;
+  let para = [];
+
+  const flushPara = () => {
+    if (!para.length) return;
+    out.push(`<p>${para.join("<br />")}</p>`);
+    para = [];
+  };
+  const closeList = () => {
+    if (!listTag) return;
+    out.push(`</${listTag}>`);
+    listTag = null;
+  };
+
+  for (const rawLine of lines) {
+    const trimmed = rawLine.trim();
+    if (!trimmed) {
+      flushPara();
+      closeList();
+      continue;
+    }
+    if (/^(-{3,}|\*{3,})$/.test(trimmed)) {
+      flushPara();
+      closeList();
+      out.push("<hr />");
+      continue;
+    }
+    const headingMatch = trimmed.match(/^(#{1,4})\s+(.+)$/);
+    if (headingMatch) {
+      flushPara();
+      closeList();
+      const level = Math.min(4, Math.max(2, headingMatch[1].length));
+      out.push(`<h${level}>${renderInlineMarkdown(esc(headingMatch[2]))}</h${level}>`);
+      continue;
+    }
+    const ulMatch = trimmed.match(/^[-*•・]\s+(.+)$/);
+    if (ulMatch) {
+      flushPara();
+      if (listTag !== "ul") {
+        closeList();
+        listTag = "ul";
+        out.push("<ul>");
+      }
+      out.push(`<li>${renderInlineMarkdown(esc(ulMatch[1]))}</li>`);
+      continue;
+    }
+    const olMatch = trimmed.match(/^\d+\.\s+(.+)$/);
+    if (olMatch) {
+      flushPara();
+      if (listTag !== "ol") {
+        closeList();
+        listTag = "ol";
+        out.push("<ol>");
+      }
+      out.push(`<li>${renderInlineMarkdown(esc(olMatch[1]))}</li>`);
+      continue;
+    }
+    closeList();
+    para.push(renderInlineMarkdown(esc(trimmed)));
+  }
+
+  flushPara();
+  closeList();
+  return out.join("");
+}
+
 function provenanceBadge(item, fieldKey) {
   const p = item.fieldProvenance?.[fieldKey];
   if (p === "verified_supplement") return `<span class="prov-tag verified">地圖查證補充</span>`;
@@ -489,7 +566,7 @@ function renderDetailModal(item) {
 
       <div>
         <h3 style="margin:0 0 8px;font-size:15.5px;">📖 完整詳盡中文介紹（防失效獨立閱讀版）</h3>
-        <div class="guide-article">${esc(item.detailedGuide)}</div>
+        <div class="guide-article">${renderMarkdown(item.detailedGuide)}</div>
       </div>
 
       ${
@@ -747,6 +824,11 @@ function renderDetailModal(item) {
 function renderDetailEditor(host, item) {
   const p = item.placeInfo || {};
   const s = item.souvenirInfo || {};
+  const prevAddr = (p.address || s.whereToBuy || "").trim();
+  const prevHours = (p.openingHours || "").trim();
+  const prevPay = (p.paymentMethods || s.paymentMethods || "").trim();
+  const prevSeason = (p.seasonalNote || s.seasonalNote || "").trim();
+  const prevPrice = (p.priceRange || s.priceAndTaxFree || "").trim();
   const catOptions = Array.from(new Set([...state.categories, item.category]))
     .map((c) => `<option value="${esc(c)}" ${c === item.category ? "selected" : ""}>${esc(c)}</option>`)
     .join("");
@@ -887,12 +969,23 @@ function renderDetailEditor(host, item) {
       };
     }
 
-    item.fieldProvenance = {
-      ...(item.fieldProvenance || {}),
-      address: addr ? "user_edited" : item.fieldProvenance?.address,
-      paymentMethods: pay ? "user_edited" : item.fieldProvenance?.paymentMethods,
-      seasonalNote: season ? "user_edited" : item.fieldProvenance?.seasonalNote,
+    const nextProv = { ...(item.fieldProvenance || {}) };
+    const updateProv = (key, prevVal, nextVal) => {
+      const nextStr = (nextVal || "").trim();
+      if (nextStr !== prevVal) {
+        if (nextStr) {
+          nextProv[key] = "user_edited";
+        } else {
+          delete nextProv[key];
+        }
+      }
     };
+    updateProv("address", prevAddr, addr);
+    updateProv("openingHours", prevHours, hours);
+    updateProv("paymentMethods", prevPay, pay);
+    updateProv("seasonalNote", prevSeason, season);
+    updateProv("priceRange", prevPrice, price);
+    item.fieldProvenance = nextProv;
     item.completeness = "complete";
     item.supplementReason = null;
     item.updatedAt = new Date().toISOString();

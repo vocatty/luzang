@@ -237,3 +237,16 @@ def test_dedup_short_store_name_and_promoted_subitem_not_merged_with_parent():
     dup_parent_child, _ = is_duplicate_item(parent, child)
     assert dup_parent_child is False
 
+
+def test_single_line_compilation_and_payment_extraction():
+    pasted = "東京必吃：1. 銀座篝 雞白湯拉麵（只收現金） 2. 淺草龜十 銅鑼燒"
+    resp = client.post("/api/ingest", json={"pastedText": pasted, "enableGeocode": False})
+    assert resp.status_code == 200
+    item = resp.json()["item"]
+    assert item["originalName"] is None
+    assert item["placeInfo"]["paymentMethods"] == "只收現金"
+    assert len(item["subItems"]) == 2
+    assert "銀座篝" in item["subItems"][0]["title"]
+    assert item["subItems"][0]["paymentMethods"] == "只收現金"
+    assert "淺草龜十" in item["subItems"][1]["title"]
+

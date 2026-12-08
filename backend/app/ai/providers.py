@@ -297,26 +297,43 @@ def _detect_category(text: str) -> str:
 
 
 def _extract_subitems_rule_based(text: str, default_category: str, default_city: str | None) -> list[SubItem]:
-    """從編號清單（如 1. xxx / ① xxx / Top 1）自動偵測合輯多筆推薦項目。"""
+    """從編號清單（如 1. xxx / ① xxx / Top 1，支援多行與單行合輯）自動偵測合輯多筆推薦項目。"""
     pattern = re.compile(
         r"(?:^|\n)\s*(?:(?:\d{1,2})[\.、\)\]]|[①②③④⑤⑥⑦⑧⑨⑩]|Top\s*\d+|No\.?\s*\d+)\s*([^\n]{2,90})(?:\n([^\n]{0,240}))?",
         flags=re.IGNORECASE,
     )
     matches = list(pattern.finditer(text))
-    if len(matches) < 2:
-        return []
+    pairs: list[tuple[str, str]] = []
+    if len(matches) >= 2:
+        for m in matches[:20]:
+            pairs.append((m.group(1).strip(" ：:-"), (m.group(2) or "").strip()))
+    else:
+        inline_marker = re.compile(
+            r"(?:^|[\s：:，,;；])(?<!\d)(?:(?:\d{1,2})[\.、\)]|[①②③④⑤⑥⑦⑧⑨⑩]|Top\s*\d+|No\.?\s*\d+)\s*",
+            flags=re.IGNORECASE,
+        )
+        inline_matches = list(inline_marker.finditer(text))
+        if len(inline_matches) < 2:
+            return []
+        for idx, m in enumerate(inline_matches[:20]):
+            end_pos = inline_matches[idx + 1].start() if idx + 1 < len(inline_matches) else len(text)
+            chunk = text[m.end() : end_pos].strip(" ：:-\r\n")
+            if not chunk:
+                continue
+            lines = [ln.strip() for ln in chunk.splitlines() if ln.strip()]
+            head = lines[0][:90] if lines else ""
+            detail = " ".join(lines[1:])[:240] if len(lines) > 1 else ""
+            pairs.append((head, detail))
 
     items: list[SubItem] = []
-    for m in matches[:20]:
-        head = m.group(1).strip(" ：:-")
-        detail = (m.group(2) or "").strip()
+    for head, detail in pairs:
         if len(head) < 2:
             continue
-        sub_text = f"{head} {detail}"
+        sub_text = f"{head} {detail}".strip()
         sub_cat = _detect_category(sub_text) if any(w in sub_text for ws in CATEGORY_KEYWORDS.values() for w in ws) else default_category
-        price = _extract_regex_field(sub_text, [r"([¥￥$＄]\s*[\d,]+(?:\s*[~～-]\s*[¥￥$＄]?\s*[\d,]+)?)", r"(?:約|售價|價格|NT\$)\s*([^\s，,。]{2,20})"])
-        pay = _extract_regex_field(sub_text, [r"(只收現金|僅收現金|可刷卡[^\s，,。]*|現金[^\s，,。]*|支援\s*(?:刷卡|Suica|ICOCA|PayPay|Apple Pay)[^，,。\n]*)"])
-        season = _extract_regex_field(sub_text, [r"((?:春|夏|秋|冬|櫻花|楓葉|草莓|期間|季節|數量)限定[^，,。\n]*)"])
+        price = _extract_regex_field(sub_text, [r"([¥￥$＄]\s*[\d,]+(?:\s*[~～-]\s*[¥￥$＄]?\s*[\d,]+)?)", r"(?:約|售價|價格|NT\$)\s*([^\s，,。)）]{2,20})"])
+        pay = _extract_regex_field(sub_text, [r"(只收現金|僅收現金|可刷卡[^\s，,。)）;；]*|現金[^\s，,。)）;；]*|支援\s*(?:刷卡|Suica|ICOCA|PayPay|Apple Pay)[^，,。)）;；\n]*)"])
+        season = _extract_regex_field(sub_text, [r"((?:春|夏|秋|冬|櫻花|楓葉|草莓|期間|季節|數量)限定[^，,。)）;；\n]*)"])
         items.append(
             SubItem(
                 id=str(uuid4()),
@@ -352,9 +369,13 @@ def run_free_rule_organizer(
     if not title:
         title = "手機截圖收藏（待補標題）" if source.archived_images else (source.url or "未命名收藏")
 
-    # 萃取原文名稱（括號內日文或英文品牌名）
-    orig_match = re.search(r"[（(]([A-Za-z0-9\u3040-\u30ff\u4e00-\u9fff\s&'._-]{2,45})[)）]", title + "\n" + combined[:400])
-    original_name = orig_match.group(1).strip() if orig_match else None
+    # 萃取原文名稱（僅限包含英文字母、日文假名或韓文諺文的括號內容，避免誤抓「只收現金」等中文備註）
+    original_name = None
+    for orig_match in re.finditer(r"[（(]([^()（）\n]{2,45})[)）]", title + "\n" + combined[:400]):
+        candidate = orig_match.group(1).strip()
+        if re.search(r"[A-Za-z\u3040-\u30ff\uac00-\ud7af]", candidate) and not candidate.lower().startswith("http"):
+            original_name = candidate
+            break
 
     address = _extract_regex_field(combined, [r"(?:地址|住所|地點|Address)[：:]\s*([^\n]+)"])
     station = _extract_regex_field(combined, [r"(?:交通|最近車站|車站|地鐵|捷運)[：:]\s*([^\n]+)"])
@@ -371,7 +392,7 @@ def run_free_rule_organizer(
         combined,
         [
             r"(?:付款方式|支付方式|付款|結帳)[：:]\s*([^\n]+)",
-            r"((?:只收現金|僅收現金|現金為主|可刷卡|支援刷卡|可刷\s*Suica|接受\s*Apple Pay|支援電子支付)[^\n，,。]*)",
+            r"((?:只收現金|僅收現金|現金為主|可刷卡|支援刷卡|可刷\s*Suica|接受\s*Apple Pay|支援電子支付)[^\n，,。)）;；]*)",
         ],
     )
     seasonal = _extract_regex_field(

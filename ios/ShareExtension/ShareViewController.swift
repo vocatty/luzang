@@ -1,3 +1,4 @@
+import AVFoundation
 import UIKit
 import UniformTypeIdentifiers
 
@@ -117,6 +118,22 @@ final class ShareViewController: UIViewController {
                             }
                         }
                     }
+                } else if provider.hasItemConformingToTypeIdentifier(UTType.movie.identifier) {
+                    group.enter()
+                    provider.loadFileRepresentation(forTypeIdentifier: UTType.movie.identifier) { tempURL, _ in
+                        defer { group.leave() }
+                        guard let tempURL, let inboxDir else { return }
+                        let frames = self.extractKeyframes(from: tempURL, maxFrames: 3)
+                        for frameData in frames {
+                            let fileName = "\(UUID().uuidString).jpg"
+                            let fileURL = inboxDir.appendingPathComponent(fileName)
+                            if (try? frameData.write(to: fileURL)) != nil {
+                                lock.lock()
+                                savedImageFiles.append(fileName)
+                                lock.unlock()
+                            }
+                        }
+                    }
                 } else if provider.hasItemConformingToTypeIdentifier(UTType.plainText.identifier) {
                     group.enter()
                     provider.loadItem(forTypeIdentifier: UTType.plainText.identifier, options: nil) { obj, _ in
@@ -170,6 +187,27 @@ final class ShareViewController: UIViewController {
             UIPasteboard.general.string = pasteboardPrefix + data.base64EncodedString()
         }
         finish(with: "✅ 已成功轉存至旅藏！\n切回旅藏 App 後（若詢問貼上請點允許）將自動 AI 分類。")
+    }
+
+    private func extractKeyframes(from videoURL: URL, maxFrames: Int) -> [Data] {
+        let asset = AVURLAsset(url: videoURL)
+        let duration = CMTimeGetSeconds(asset.duration)
+        guard duration.isFinite, duration > 0 else { return [] }
+        let generator = AVAssetImageGenerator(asset: asset)
+        generator.appliesPreferredTrackTransform = true
+        generator.maximumSize = CGSize(width: 1280, height: 1280)
+
+        var results: [Data] = []
+        let count = max(1, maxFrames)
+        for idx in 0..<count {
+            let ratio = count == 1 ? 0.2 : (Double(idx) + 0.5) / Double(count)
+            let time = CMTime(seconds: duration * ratio, preferredTimescale: 600)
+            if let cgImg = try? generator.copyCGImage(at: time, actualTime: nil),
+               let data = UIImage(cgImage: cgImg).jpegData(compressionQuality: 0.78) {
+                results.append(data)
+            }
+        }
+        return results
     }
 
     private func finish(with message: String) {

@@ -563,13 +563,43 @@ actor AIOrganizerService {
 
         let host = parsed.host?.lowercased() ?? ""
         let isRestricted = ["instagram.com", "threads.net", "threads.com", "tiktok.com", "facebook.com", "fb.watch", "x.com", "twitter.com", "xiaohongshu.com", "xhslink.com"].contains { host.contains($0) }
-        if !isRestricted {
+        if host.contains("youtube.com") || host.contains("youtu.be") {
+            let captions = await extractYouTubeCaptions(from: html)
+            if !captions.isEmpty {
+                desc = [desc, "【影片字幕重點】\n\(captions)"].compactMap { $0 }.joined(separator: "\n\n")
+            }
+        } else if !isRestricted {
             let bodyExcerpt = extractPlainBodyExcerpt(from: html)
             if !bodyExcerpt.isEmpty {
                 desc = [desc, bodyExcerpt].compactMap { $0 }.joined(separator: "\n")
             }
         }
         return (title, desc, imageUrl, author, isRestricted && (desc?.count ?? 0) < 80)
+    }
+
+    private func extractYouTubeCaptions(from html: String) async -> String {
+        guard let baseUrlRaw = firstRegexMatch(in: html, pattern: #""captionTracks":\[\{"baseUrl":"([^"]+)""#) else {
+            return ""
+        }
+        let cleanUrlStr = baseUrlRaw
+            .replacingOccurrences(of: "\\u0026", with: "&")
+            .replacingOccurrences(of: "\\/", with: "/")
+        guard let url = URL(string: cleanUrlStr),
+              let (data, resp) = try? await URLSession.shared.data(from: url),
+              (resp as? HTTPURLResponse)?.statusCode == 200,
+              let xml = String(data: data, encoding: .utf8) else {
+            return ""
+        }
+        guard let textRegex = try? NSRegularExpression(pattern: #"<text[^>]*>([^<]+)</text>"#) else { return "" }
+        let range = NSRange(xml.startIndex..., in: xml)
+        var lines: [String] = []
+        for m in textRegex.matches(in: xml, range: range).prefix(60) where m.numberOfRanges > 1 {
+            if let r = Range(m.range(at: 1), in: xml) {
+                let s = decodeHTMLEntities(String(xml[r]))
+                if !s.isEmpty { lines.append(s) }
+            }
+        }
+        return String(lines.joined(separator: " ").prefix(1400))
     }
 
     private func extractAuthorFromURL(_ url: URL) -> String? {

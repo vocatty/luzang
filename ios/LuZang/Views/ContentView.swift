@@ -2,6 +2,7 @@ import SwiftUI
 
 struct ContentView: View {
     @EnvironmentObject var vm: LibraryViewModel
+    @StateObject private var locationService = LocationService()
     @State private var showAddSheet = false
     @State private var showSidebar = false
     @State private var selectedItem: SavedItem?
@@ -30,9 +31,9 @@ struct ContentView: View {
                         Label("地圖導航", systemImage: "map.fill")
                     }
 
-                collectionsTab
+                TripPlannerView(onSelectItem: { selectedItem = $0 })
                     .tabItem {
-                        Label("行程資料夾", systemImage: "folder.fill")
+                        Label("行程規劃", systemImage: "calendar.badge.clock")
                     }
 
                 SettingsView()
@@ -76,6 +77,47 @@ struct ContentView: View {
             }
         }
         .animation(.easeInOut(duration: 0.2), value: vm.toastMessage)
+        .task {
+            locationService.requestLocationIfNeeded()
+        }
+        .alert("新增自訂行程", isPresented: $showNewCollectionAlert) {
+            TextField("例如：東京 2027 春季", text: $newCollectionName)
+            Button("取消", role: .cancel) {}
+            Button("建立") {
+                let name = newCollectionName.trimmingCharacters(in: .whitespacesAndNewlines)
+                vm.addCollection(name: name.isEmpty ? "新行程 \(vm.collections.count + 1)" : name)
+            }
+        }
+        .alert("新增自訂分類", isPresented: $showNewCategoryAlert) {
+            TextField("例如：住宿飯店、咖啡廳", text: $newCategoryName)
+            Button("取消", role: .cancel) {}
+            Button("建立") {
+                vm.addCustomCategory(newCategoryName)
+            }
+        }
+    }
+
+    private var displayedItems: [SavedItem] {
+        let base = vm.filteredItems
+        guard vm.sortByDistance, locationService.currentLocation != nil else { return base }
+        return base.sorted { a, b in
+            let da = locationService.distanceMeters(to: a) ?? .greatestFiniteMagnitude
+            let db = locationService.distanceMeters(to: b) ?? .greatestFiniteMagnitude
+            return da < db
+        }
+    }
+
+    private var nearestItems: [(item: SavedItem, distance: Double)] {
+        guard locationService.currentLocation != nil else { return [] }
+        return vm.items
+            .filter { !$0.deleted }
+            .compactMap { item in
+                guard let d = locationService.distanceMeters(to: item) else { return nil }
+                return (item, d)
+            }
+            .sorted { $0.distance < $1.distance }
+            .prefix(3)
+            .map { $0 }
     }
 
     private var libraryTab: some View {
@@ -85,8 +127,15 @@ struct ContentView: View {
                     // 智慧中文主分類橫向選單
                     ScrollView(.horizontal, showsIndicators: false) {
                         HStack(spacing: 8) {
-                            filterChip(title: "✨ 全部 (\(vm.items.count))", active: vm.selectedCategory == nil) {
+                            filterChip(title: "✨ 全部 (\(vm.items.filter { !$0.deleted }.count))", active: vm.selectedCategory == nil) {
                                 vm.selectedCategory = nil
+                            }
+                            filterChip(
+                                title: "📍 離我最近",
+                                active: vm.sortByDistance
+                            ) {
+                                locationService.requestLocationIfNeeded()
+                                vm.sortByDistance.toggle()
                             }
                             ForEach(vm.visibleCategories, id: \.self) { cat in
                                 filterChip(
@@ -100,7 +149,7 @@ struct ContentView: View {
                         .padding(.horizontal)
                     }
 
-                    // 國家快捷篩選（與分類交叉篩選）
+                    // 國家快捷篩選（僅從實際已收藏卡片動態出現）
                     if !vm.availableCountries.isEmpty {
                         ScrollView(.horizontal, showsIndicators: false) {
                             HStack(spacing: 6) {
@@ -117,11 +166,11 @@ struct ContentView: View {
                         }
                     }
 
-                    // 城市快捷篩選
-                    if !vm.availableCities.isEmpty {
+                    // 城市快捷篩選（點選國家後才展開該國家的城市）
+                    if let selectedCountry = vm.selectedCountry, !vm.availableCities.isEmpty {
                         ScrollView(.horizontal, showsIndicators: false) {
                             HStack(spacing: 6) {
-                                filterChip(title: "全部城市", active: vm.selectedCity == nil, compact: true) {
+                                filterChip(title: "\(selectedCountry)全部城市", active: vm.selectedCity == nil, compact: true) {
                                     vm.selectedCity = nil
                                 }
                                 ForEach(vm.availableCities, id: \.self) { city in
@@ -131,6 +180,57 @@ struct ContentView: View {
                                 }
                             }
                             .padding(.horizontal)
+                        }
+                    }
+
+                    // 📍 離你最近的收藏（定位已啟用且有座標資料時顯示前 3 筆）
+                    if !nearestItems.isEmpty {
+                        VStack(alignment: .leading, spacing: 8) {
+                            HStack {
+                                Text("📍 離你最近的收藏")
+                                    .font(.subheadline.weight(.bold))
+                                Spacer()
+                                Text("前 \(nearestItems.count) 筆")
+                                    .font(.caption)
+                                    .foregroundStyle(.secondary)
+                            }
+                            .padding(.horizontal)
+
+                            ScrollView(.horizontal, showsIndicators: false) {
+                                HStack(spacing: 10) {
+                                    ForEach(nearestItems, id: \.item.id) { entry in
+                                        VStack(alignment: .leading, spacing: 5) {
+                                            Text("📍 \(LocationService.formatDistance(entry.distance))")
+                                                .font(.caption2.weight(.bold))
+                                                .padding(.horizontal, 8)
+                                                .padding(.vertical, 3)
+                                                .background(Color.accentColor.opacity(0.15))
+                                                .foregroundStyle(Color.accentColor)
+                                                .clipShape(Capsule())
+                                            Text(entry.item.title)
+                                                .font(.subheadline.weight(.bold))
+                                                .lineLimit(1)
+                                            Text([entry.item.city, entry.item.placeInfo?.paymentMethods].compactMap { $0 }.joined(separator: " · "))
+                                                .font(.caption2)
+                                                .foregroundStyle(.secondary)
+                                                .lineLimit(1)
+                                            Button {
+                                                openAppleMaps(for: entry.item)
+                                            } label: {
+                                                Label("導航", systemImage: "location.fill")
+                                                    .font(.caption2.weight(.bold))
+                                            }
+                                            .buttonStyle(.borderedProminent)
+                                            .controlSize(.mini)
+                                        }
+                                        .frame(width: 175, alignment: .leading)
+                                        .padding(10)
+                                        .background(Color(.secondarySystemBackground), in: RoundedRectangle(cornerRadius: 14))
+                                        .onTapGesture { selectedItem = entry.item }
+                                    }
+                                }
+                                .padding(.horizontal)
+                            }
                         }
                     }
 
@@ -144,7 +244,7 @@ struct ContentView: View {
                         .padding(.horizontal)
                     }
 
-                    if vm.filteredItems.isEmpty {
+                    if displayedItems.isEmpty {
                         ContentUnavailableView(
                             "尚無收藏卡片",
                             systemImage: "sparkles.rectangle.stack",
@@ -153,17 +253,25 @@ struct ContentView: View {
                         .padding(.top, 40)
                     } else if vm.viewAsList {
                         LazyVStack(spacing: 10) {
-                            ForEach(vm.filteredItems) { item in
-                                ItemCardView(item: item, listMode: true)
-                                    .onTapGesture { selectedItem = item }
+                            ForEach(displayedItems) { item in
+                                ItemCardView(
+                                    item: item,
+                                    listMode: true,
+                                    distanceText: locationService.distanceMeters(to: item).map { LocationService.formatDistance($0) }
+                                )
+                                .onTapGesture { selectedItem = item }
                             }
                         }
                         .padding(.horizontal)
                     } else {
                         LazyVGrid(columns: gridColumns, spacing: 12) {
-                            ForEach(vm.filteredItems) { item in
-                                ItemCardView(item: item, listMode: false)
-                                    .onTapGesture { selectedItem = item }
+                            ForEach(displayedItems) { item in
+                                ItemCardView(
+                                    item: item,
+                                    listMode: false,
+                                    distanceText: locationService.distanceMeters(to: item).map { LocationService.formatDistance($0) }
+                                )
+                                .onTapGesture { selectedItem = item }
                             }
                         }
                         .padding(.horizontal)
@@ -214,106 +322,17 @@ struct ContentView: View {
         }
     }
 
-    private var collectionsTab: some View {
-        NavigationStack {
-            List {
-                ForEach(vm.collections) { col in
-                    let count = vm.items.filter { $0.collectionIds.contains(col.id) }.count
-                    NavigationLink {
-                        ScrollView {
-                            LazyVStack(spacing: 10) {
-                                ForEach(vm.items.filter { $0.collectionIds.contains(col.id) }) { item in
-                                    ItemCardView(item: item, listMode: true)
-                                        .onTapGesture { selectedItem = item }
-                                }
-                            }
-                            .padding()
-                        }
-                        .navigationTitle("\(col.icon) \(col.name)")
-                    } label: {
-                        HStack {
-                            Text("\(col.icon) \(col.name)")
-                                .font(.headline)
-                            Spacer()
-                            Text("\(count) 筆")
-                                .foregroundStyle(.secondary)
-                        }
-                    }
-                    .swipeActions(edge: .trailing, allowsFullSwipe: true) {
-                        Button(role: .destructive) {
-                            vm.deleteCollection(id: col.id)
-                        } label: {
-                            Label("刪除", systemImage: "trash")
-                        }
-                        Button {
-                            renamingCollection = col
-                            renameCollectionName = col.name
-                        } label: {
-                            Label("改名", systemImage: "pencil")
-                        }
-                        .tint(.indigo)
-                    }
-                    .contextMenu {
-                        Button {
-                            renamingCollection = col
-                            renameCollectionName = col.name
-                        } label: {
-                            Label("重新命名", systemImage: "pencil")
-                        }
-                        Button(role: .destructive) {
-                            vm.deleteCollection(id: col.id)
-                        } label: {
-                            Label("刪除資料夾", systemImage: "trash")
-                        }
-                    }
-                }
-                .onDelete { offsets in
-                    vm.deleteCollections(at: offsets)
-                }
-            }
-            .navigationTitle("自訂行程資料夾")
-            .toolbar {
-                ToolbarItem(placement: .topBarLeading) {
-                    if !vm.collections.isEmpty {
-                        EditButton()
-                    }
-                }
-                ToolbarItem(placement: .topBarTrailing) {
-                    Button("＋ 新增行程") {
-                        newCollectionName = ""
-                        showNewCollectionAlert = true
-                    }
-                }
-            }
-            .alert("新增自訂行程", isPresented: $showNewCollectionAlert) {
-                TextField("例如：東京 2027 春季", text: $newCollectionName)
-                Button("取消", role: .cancel) {}
-                Button("建立") {
-                    let name = newCollectionName.trimmingCharacters(in: .whitespacesAndNewlines)
-                    vm.addCollection(name: name.isEmpty ? "新行程 \(vm.collections.count + 1)" : name)
-                }
-            }
-            .alert("新增自訂分類", isPresented: $showNewCategoryAlert) {
-                TextField("例如：住宿飯店、咖啡廳", text: $newCategoryName)
-                Button("取消", role: .cancel) {}
-                Button("建立") {
-                    vm.addCustomCategory(newCategoryName)
-                }
-            }
-            .alert("重新命名行程", isPresented: Binding(
-                get: { renamingCollection != nil },
-                set: { if !$0 { renamingCollection = nil } }
-            )) {
-                TextField("行程名稱", text: $renameCollectionName)
-                Button("取消", role: .cancel) { renamingCollection = nil }
-                Button("儲存") {
-                    if let col = renamingCollection {
-                        vm.renameCollection(id: col.id, name: renameCollectionName)
-                    }
-                    renamingCollection = nil
-                }
-            }
+    private func openAppleMaps(for item: SavedItem) {
+        let q = (item.originalName ?? item.title).addingPercentEncoding(withAllowedCharacters: .urlQueryAllowed) ?? ""
+        let urlStr: String
+        if let lat = item.placeInfo?.latitude, let lon = item.placeInfo?.longitude {
+            urlStr = "http://maps.apple.com/?ll=\(lat),\(lon)&q=\(q)"
+        } else {
+            let addr = (item.placeInfo?.address ?? item.souvenirInfo?.whereToBuy ?? item.title)
+                .addingPercentEncoding(withAllowedCharacters: .urlQueryAllowed) ?? ""
+            urlStr = "http://maps.apple.com/?q=\(addr)"
         }
+        if let url = URL(string: urlStr) { UIApplication.shared.open(url) }
     }
 
     private var sidebarDrawer: some View {
@@ -403,36 +422,35 @@ struct ContentView: View {
 
                     if !vm.availableCountries.isEmpty {
                         VStack(alignment: .leading, spacing: 4) {
-                            sidebarSectionTitle("國家篩選")
+                            sidebarSectionTitle("國家與城市篩選")
                             ForEach(vm.availableCountries, id: \.self) { country in
                                 let count = vm.items.filter { !$0.deleted && $0.country == country }.count
+                                let isSelectedCountry = vm.selectedCountry == country
                                 sidebarRow(
                                     icon: nil,
                                     emoji: countryFlag(country),
                                     title: country,
                                     count: count,
-                                    active: vm.selectedCountry == country
+                                    active: isSelectedCountry
                                 ) {
-                                    vm.selectedCountry = (vm.selectedCountry == country) ? nil : country
-                                    showSidebar = false
+                                    vm.selectedCountry = isSelectedCountry ? nil : country
+                                    if vm.selectedCountry == nil { showSidebar = false }
                                 }
-                            }
-                        }
-                    }
-
-                    if !vm.availableCities.isEmpty {
-                        VStack(alignment: .leading, spacing: 4) {
-                            sidebarSectionTitle("城市篩選")
-                            ForEach(vm.availableCities, id: \.self) { city in
-                                let count = vm.items.filter { !$0.deleted && $0.city == city }.count
-                                sidebarRow(
-                                    icon: "mappin.and.ellipse",
-                                    title: city,
-                                    count: count,
-                                    active: vm.selectedCity == city
-                                ) {
-                                    vm.selectedCity = (vm.selectedCity == city) ? nil : city
-                                    showSidebar = false
+                                if isSelectedCountry {
+                                    let countryCities = vm.cities(for: country)
+                                    ForEach(countryCities, id: \.self) { city in
+                                        let cityCount = vm.items.filter { !$0.deleted && $0.country == country && $0.city == city }.count
+                                        sidebarRow(
+                                            icon: "mappin.and.ellipse",
+                                            title: city,
+                                            count: cityCount,
+                                            active: vm.selectedCity == city
+                                        ) {
+                                            vm.selectedCity = (vm.selectedCity == city) ? nil : city
+                                            showSidebar = false
+                                        }
+                                        .padding(.leading, 18)
+                                    }
                                 }
                             }
                         }
@@ -586,27 +604,40 @@ struct ContentView: View {
 struct ItemCardView: View {
     let item: SavedItem
     let listMode: Bool
+    var distanceText: String? = nil
 
     var body: some View {
         VStack(alignment: .leading, spacing: 8) {
-            if let uiImg = firstUIImage(item) {
-                Image(uiImage: uiImg)
-                    .resizable()
-                    .scaledToFill()
-                    .frame(maxWidth: .infinity)
-                    .frame(height: listMode ? 140 : 130)
-                    .clipped()
-            } else {
-                ZStack {
-                    LinearGradient(
-                        colors: [Color.accentColor.opacity(0.22), Color.indigo.opacity(0.18)],
-                        startPoint: .topLeading,
-                        endPoint: .bottomTrailing
-                    )
-                    Text(AppConstants.categoryIcon(item.category))
-                        .font(.system(size: 36))
+            ZStack(alignment: .bottomTrailing) {
+                if let uiImg = firstUIImage(item) {
+                    Image(uiImage: uiImg)
+                        .resizable()
+                        .scaledToFill()
+                        .frame(maxWidth: .infinity)
+                        .frame(height: listMode ? 150 : 130)
+                        .clipped()
+                } else {
+                    ZStack {
+                        LinearGradient(
+                            colors: [Color.accentColor.opacity(0.22), Color.indigo.opacity(0.18)],
+                            startPoint: .topLeading,
+                            endPoint: .bottomTrailing
+                        )
+                        Text(AppConstants.categoryIcon(item.category))
+                            .font(.system(size: 36))
+                    }
+                    .frame(height: listMode ? 92 : 96)
                 }
-                .frame(height: listMode ? 88 : 96)
+
+                if let distanceText {
+                    Text("📍 \(distanceText)")
+                        .font(.caption2.weight(.bold))
+                        .foregroundStyle(.white)
+                        .padding(.horizontal, 8)
+                        .padding(.vertical, 4)
+                        .background(Color.black.opacity(0.68), in: Capsule())
+                        .padding(8)
+                }
             }
 
             VStack(alignment: .leading, spacing: 5) {

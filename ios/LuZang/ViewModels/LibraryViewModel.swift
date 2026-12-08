@@ -9,10 +9,15 @@ final class LibraryViewModel: ObservableObject {
     @Published var settings: AppSettings = AppSettings()
 
     @Published var selectedCategory: String? = nil
-    @Published var selectedCountry: String? = nil
+    @Published var selectedCountry: String? = nil {
+        didSet {
+            if oldValue != selectedCountry { selectedCity = nil }
+        }
+    }
     @Published var selectedCity: String? = nil
     @Published var selectedCollectionId: String? = nil
     @Published var onlyNeedsSupplement: Bool = false
+    @Published var sortByDistance: Bool = false
     @Published var searchQuery: String = ""
     @Published var viewAsList: Bool = true
     @Published var isProcessing: Bool = false
@@ -76,7 +81,16 @@ final class LibraryViewModel: ObservableObject {
     }
 
     var availableCities: [String] {
-        Array(Set(items.filter { !$0.deleted }.compactMap { $0.city }.filter { !$0.isEmpty })).sorted()
+        guard let country = selectedCountry else { return [] }
+        return cities(for: country)
+    }
+
+    func cities(for country: String) -> [String] {
+        Array(Set(
+            items.filter { !$0.deleted && $0.country == country }
+                .compactMap { $0.city }
+                .filter { !$0.isEmpty }
+        )).sorted()
     }
 
     var visibleCategories: [String] {
@@ -348,8 +362,58 @@ final class LibraryViewModel: ObservableObject {
 
     func deleteItem(id: String) {
         items.removeAll { $0.id == id }
+        for idx in collections.indices {
+            for dIdx in collections[idx].days.indices {
+                collections[idx].days[dIdx].removeAll { $0 == id }
+            }
+        }
         saveToDisk()
         showToast("已刪除卡片")
+    }
+
+    // MARK: - 行程規劃（Day 1 / Day 2 排程操作）
+
+    func addDay(to collectionId: String) {
+        guard let idx = collections.firstIndex(where: { $0.id == collectionId }) else { return }
+        collections[idx].days.append([])
+        saveToDisk()
+    }
+
+    func removeDay(from collectionId: String, dayIndex: Int) {
+        guard let idx = collections.firstIndex(where: { $0.id == collectionId }),
+              collections[idx].days.count > 1,
+              collections[idx].days.indices.contains(dayIndex) else { return }
+        collections[idx].days.remove(at: dayIndex)
+        saveToDisk()
+    }
+
+    func assignItem(_ itemId: String, to collectionId: String, dayIndex: Int) {
+        guard let idx = collections.firstIndex(where: { $0.id == collectionId }) else { return }
+        while collections[idx].days.count <= dayIndex {
+            collections[idx].days.append([])
+        }
+        if !collections[idx].days[dayIndex].contains(itemId) {
+            collections[idx].days[dayIndex].append(itemId)
+        }
+        if let itemIdx = items.firstIndex(where: { $0.id == itemId }),
+           !items[itemIdx].collectionIds.contains(collectionId) {
+            items[itemIdx].collectionIds.append(collectionId)
+        }
+        saveToDisk()
+    }
+
+    func removeDayItems(at offsets: IndexSet, from collectionId: String, dayIndex: Int) {
+        guard let idx = collections.firstIndex(where: { $0.id == collectionId }),
+              collections[idx].days.indices.contains(dayIndex) else { return }
+        collections[idx].days[dayIndex].remove(atOffsets: offsets)
+        saveToDisk()
+    }
+
+    func moveDayItems(from source: IndexSet, to destination: Int, in collectionId: String, dayIndex: Int) {
+        guard let idx = collections.firstIndex(where: { $0.id == collectionId }),
+              collections[idx].days.indices.contains(dayIndex) else { return }
+        collections[idx].days[dayIndex].move(fromOffsets: source, toOffset: destination)
+        saveToDisk()
     }
 
     func addCollection(name: String, icon: String = "🧳") {

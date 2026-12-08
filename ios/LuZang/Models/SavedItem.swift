@@ -118,6 +118,23 @@ struct TripCollection: Codable, Identifiable, Equatable {
     var id: String = UUID().uuidString
     var name: String
     var icon: String = "🧳"
+    var days: [[String]] = [[]]
+
+    init(id: String = UUID().uuidString, name: String, icon: String = "🧳", days: [[String]] = [[]]) {
+        self.id = id
+        self.name = name
+        self.icon = icon
+        self.days = days.isEmpty ? [[]] : days
+    }
+
+    init(from decoder: Decoder) throws {
+        let c = try decoder.container(keyedBy: CodingKeys.self)
+        id = try c.decodeIfPresent(String.self, forKey: .id) ?? UUID().uuidString
+        name = try c.decode(String.self, forKey: .name)
+        icon = try c.decodeIfPresent(String.self, forKey: .icon) ?? "🧳"
+        let decodedDays = try c.decodeIfPresent([[String]].self, forKey: .days) ?? [[]]
+        days = decodedDays.isEmpty ? [[]] : decodedDays
+    }
 }
 
 struct LibraryBundle: Codable {

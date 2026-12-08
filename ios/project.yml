@@ -40,7 +40,7 @@ targets:
         embed: true
     settings:
       base:
-        PRODUCT_NAME: "旅藏"
+        PRODUCT_NAME: "LuZang"
         INFOPLIST_KEY_CFBundleDisplayName: "旅藏"
         ASSETCATALOG_COMPILER_APPICON_NAME: AppIcon
         GENERATE_INFOPLIST_FILE: NO

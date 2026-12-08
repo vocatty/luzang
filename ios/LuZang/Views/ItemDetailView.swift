@@ -8,6 +8,7 @@ struct ItemDetailView: View {
     let itemId: String
     @State private var isEditing = false
     @State private var draftTitle = ""
+    @State private var draftCategory = "美食餐廳"
     @State private var draftOriginalName = ""
     @State private var draftGuide = ""
     @State private var draftAddress = ""
@@ -186,9 +187,9 @@ struct ItemDetailView: View {
                     infoRow("📌 訂位／排隊提醒", item.placeInfo?.reservationTip)
                 }
 
-                // 完整詳盡中文介紹
+                // 核心重點（方案 1：精簡條列防失效版）
                 VStack(alignment: .leading, spacing: 6) {
-                    Text("📖 完整詳盡中文介紹（防失效獨立閱讀版）")
+                    Text("📌 核心重點（精簡防失效版）")
                         .font(.headline)
                     markdownGuideView(item.detailedGuide)
                         .padding(14)
@@ -256,6 +257,11 @@ struct ItemDetailView: View {
         Form {
             Section("基本資訊") {
                 TextField("中文標題", text: $draftTitle)
+                Picker("分類", selection: $draftCategory) {
+                    ForEach(Array(Set(vm.visibleCategories + [draftCategory])).sorted(), id: \.self) { cat in
+                        Text("\(AppConstants.categoryIcon(cat)) \(cat)").tag(cat)
+                    }
+                }
                 TextField("原文店名／商品原名（不強制硬翻）", text: $draftOriginalName)
             }
             Section("地點、付款與季節") {
@@ -263,14 +269,15 @@ struct ItemDetailView: View {
                 TextField("付款方式（現金／刷卡／電子支付）", text: $draftPayment)
                 TextField("適合季節／限定期間", text: $draftSeasonal)
             }
-            Section("完整詳盡中文介紹") {
-                TextEditor(text: $draftGuide).frame(minHeight: 180)
+            Section("核心重點（精簡條列）") {
+                TextEditor(text: $draftGuide).frame(minHeight: 150)
             }
         }
     }
 
     private func loadDraft(_ item: SavedItem) {
         draftTitle = item.title
+        draftCategory = item.category
         draftOriginalName = item.originalName ?? ""
         draftGuide = item.detailedGuide
         draftAddress = item.placeInfo?.address ?? item.souvenirInfo?.whereToBuy ?? ""
@@ -289,6 +296,7 @@ struct ItemDetailView: View {
 
         var copy = item
         copy.title = draftTitle.trimmingCharacters(in: .whitespacesAndNewlines)
+        copy.category = draftCategory
         copy.originalName = draftOriginalName.isEmpty ? nil : draftOriginalName
         copy.detailedGuide = draftGuide
         var place = copy.placeInfo ?? PlaceInfo()

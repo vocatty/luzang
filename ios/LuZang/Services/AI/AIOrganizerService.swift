@@ -13,13 +13,13 @@ import FoundationModels
 /// 3) 商品與店家照片 100% 保留原圖，不強制硬翻商品或店家原名，避免語意失真
 actor AIOrganizerService {
     private let systemPrompt = """
-    你是「旅藏（LuZang）」的專業防失效整理助手。
+    你是「旅藏（Collist）」的精簡防失效整理助手。
     規則：
-    1. 介面與攻略說明使用台灣繁體中文，但照片內的日文／韓文／英文品牌、店名、商品名與菜單品項請保留原文於 originalName 或 title，不強制硬翻成容易失真的中文。
-    2. detailedGuide 必須寫清楚、分段完整，確保原網址永久失效後依然可獨立閱讀出發使用。
-    3. 嚴禁捏造地址、營業時間、價位、付款方式或限定季節；來源沒提一律填 null。
-    4. 請務必擷取付款方式（paymentMethods：現金／刷卡／電子支付）與適合季節／限定期間（seasonalNote）。
-    5. 若內容介紹 2 個以上不同的店家／美食／伴手禮，拆解填入 subItems 陣列並去除重複項。
+    1. 介面與重點使用台灣繁體中文，日／韓／英品牌、店名與商品名請保留原文於 originalName。
+    2. category 優先歸類為「美食餐廳」、「旅遊景點」、「伴手禮購物」三者之一；若明顯屬於其他類型（如「食譜料理」、「住宿飯店」）可建立精準分類，絕對不要使用「影音文章」。
+    3. 務必盡可能辨識國家（country）與城市（city），即使貼文資訊不多也要先標出國家。
+    4. 採「精簡條列版」：detailedGuide 只寫 3～5 條精簡核心重點（每條一句話，不要冗長介紹）；實用細節填入 placeInfo / souvenirInfo（地址、時間、價位、付款方式、限定季節），沒提一律填 null，嚴禁捏造。
+    5. 若介紹 2 個以上不同店家／商品，拆解填入 subItems 陣列並去重。
     6. 只輸出合法 JSON 物件，欄位對齊 title, originalName, category, country, city, area, tags, detailedGuide, highlights, warnings, placeInfo, souvenirInfo, subItems。
     """
 
@@ -521,7 +521,7 @@ actor AIOrganizerService {
         } else if ["景點", "神社", "行程", "飯店", "住宿", "門票", "賞櫻", "賞楓", "旅遊", "旅行", "自由行", "攻略", "travel", "trip", "✈️", "🧳"].contains(where: { lower.contains($0) }) {
             category = "旅遊景點"
         } else {
-            category = "影音文章"
+            category = "待分類"
         }
 
         let cityPairs: [(String, String, String)] = [
@@ -565,7 +565,8 @@ actor AIOrganizerService {
         }
 
         let firstLine = combinedText.split(separator: "\n").map(String.init).first(where: { !$0.hasPrefix("【") && !$0.isEmpty })
-        let title = webTitle ?? firstLine.map { String($0.prefix(60)) } ?? (archivedImages.isEmpty ? (url ?? "未命名收藏") : "照片／截圖收藏")
+        let rawTitle = webTitle ?? firstLine.map { String($0.prefix(60)) } ?? (archivedImages.isEmpty ? (url ?? "未命名收藏") : "照片／截圖收藏")
+        let title = cleanSocialTitle(rawTitle)
 
         let originalName = extractOriginalName(from: title + "\n" + String(combinedText.prefix(400)))
         let payment = firstRegexMatch(in: combinedText, pattern: #"(?:付款方式|支付方式)[：:]\s*([^\n]+)"#)
@@ -580,10 +581,21 @@ actor AIOrganizerService {
         var highlights: [String] = []
         for rawLine in combinedText.split(separator: "\n") {
             let trimmed = rawLine.trimmingCharacters(in: .whitespacesAndNewlines)
+            if trimmed.hasPrefix("【") { continue }
             if let first = trimmed.first, ["-", "•", "・", "★", "☆", "✅", "👉", "🔥"].contains(first), trimmed.count > 4 {
                 highlights.append(String(trimmed.dropFirst()).trimmingCharacters(in: .whitespaces))
             }
             if highlights.count >= 5 { break }
+        }
+        if highlights.isEmpty {
+            let cleanBody = combinedText
+                .replacingOccurrences(of: #"【[^】]+】"#, with: "", options: .regularExpression)
+                .trimmingCharacters(in: .whitespacesAndNewlines)
+            let sentences = cleanBody
+                .components(separatedBy: CharacterSet(charactersIn: "。！？\n"))
+                .map { cleanSocialTitle($0).trimmingCharacters(in: .whitespacesAndNewlines) }
+                .filter { $0.count >= 8 }
+            highlights = Array(sentences.prefix(4))
         }
 
         var warnings: [String] = []
@@ -592,20 +604,23 @@ actor AIOrganizerService {
             if let matchLine = combinedText.split(separator: "\n").map({ $0.trimmingCharacters(in: .whitespaces) }).first(where: { $0.contains(kw) && $0.count <= 140 }) {
                 if !warnings.contains(matchLine) { warnings.append(matchLine) }
             }
-            if warnings.count >= 5 { break }
+            if warnings.count >= 4 { break }
         }
 
-        var guideParts: [String] = ["### 重點總覽\n**\(title)**"]
+        // 方案 1：精簡條列版（只保留核心重點條列與子項目清單，不塞冗長文章）
+        var guideLines: [String] = []
         if !subItems.isEmpty {
-            let listText = subItems.prefix(12).map { "- **\($0.title)**：\($0.summary)" }.joined(separator: "\n")
-            guideParts.append("### 合輯收錄項目（共 \(subItems.count) 項）\n\(listText)")
-        }
-        if combinedText.isEmpty {
-            guideParts.append("### 內容待補充\n此連結受反爬蟲或登入牆限制，建議點擊「補傳截圖或貼文文字」補齊詳細防失效介紹。")
+            guideLines.append("合輯收錄（\(subItems.count) 項）：")
+            guideLines.append(contentsOf: subItems.prefix(8).map { "- **\($0.title)**：\($0.summary)" })
+        } else if !highlights.isEmpty {
+            guideLines.append(contentsOf: highlights.prefix(5).map { "- \($0)" })
+        } else if combinedText.isEmpty {
+            guideLines.append("- 來源受限暫無文字，可點擊「補件」貼上重點或截圖。")
         } else {
-            guideParts.append("### 完整內容整理與防失效紀錄\n\(String(combinedText.prefix(2400)))")
+            guideLines.append("- \(title)")
         }
-        let guide = guideParts.joined(separator: "\n\n")
+        let guide = guideLines.joined(separator: "\n")
+        let compactArchive = combinedText.isEmpty ? nil : String(combinedText.prefix(800))
 
         var provenance: [String: String] = [:]
         if address != nil { provenance["address"] = "original" }
@@ -644,10 +659,24 @@ actor AIOrganizerService {
             fieldProvenance: provenance,
             sourceUrl: url,
             sourcePlatform: platform,
-            rawArchiveText: combinedText.isEmpty ? nil : combinedText,
+            rawArchiveText: compactArchive,
             archivedImages: archivedImages,
             aiProviderUsed: "ios-on-device-free"
         )
+    }
+
+    private func cleanSocialTitle(_ raw: String) -> String {
+        var s = raw.trimmingCharacters(in: .whitespacesAndNewlines)
+        // 移除「XXX 在 Instagram: "內容"」或「Threads 上的 XXX：內容」樣板前綴
+        let patterns = [
+            #"^[^:：]{1,40}(?:在\s*Instagram|on\s*Instagram)[：:]\s*[「"']?"#,
+            #"^(?:Threads\s*上的|[^|｜]+on\s*Threads)[：:\s]*"#
+        ]
+        for pat in patterns {
+            s = s.replacingOccurrences(of: pat, with: "", options: [.regularExpression, .caseInsensitive])
+        }
+        s = s.trimmingCharacters(in: CharacterSet(charactersIn: "「」\"' \n"))
+        return s.isEmpty ? raw : String(s.prefix(70))
     }
 
     private func decodeLLMItem(
@@ -698,7 +727,7 @@ actor AIOrganizerService {
             subItems: subItems,
             sourceUrl: url,
             sourcePlatform: platform,
-            rawArchiveText: rawArchive.isEmpty ? nil : rawArchive,
+            rawArchiveText: rawArchive.isEmpty ? nil : String(rawArchive.prefix(800)),
             archivedImages: images,
             aiProviderUsed: providerLabel
         )

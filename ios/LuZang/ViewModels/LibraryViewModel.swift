@@ -79,6 +79,38 @@ final class LibraryViewModel: ObservableObject {
         Array(Set(items.filter { !$0.deleted }.compactMap { $0.city }.filter { !$0.isEmpty })).sorted()
     }
 
+    var visibleCategories: [String] {
+        let used = Set(items.filter { !$0.deleted }.map { $0.category })
+        var ordered = AppConstants.defaultCategories
+        for cat in categories where !ordered.contains(cat) && cat != "影音文章" {
+            if used.contains(cat) || !["生活靈感", "食譜料理", "其他", "待分類"].contains(cat) {
+                ordered.append(cat)
+            }
+        }
+        for cat in used.sorted() where !ordered.contains(cat) && cat != "影音文章" {
+            ordered.append(cat)
+        }
+        return ordered
+    }
+
+    func addCustomCategory(_ name: String) {
+        let trimmed = name.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !trimmed.isEmpty, trimmed != "影音文章" else { return }
+        if !categories.contains(trimmed) {
+            categories.append(trimmed)
+            saveToDisk()
+            showToast("已新增分類「\(trimmed)」")
+        }
+    }
+
+    private func ensureCategoryRegistered(_ category: String) {
+        let trimmed = category.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !trimmed.isEmpty, trimmed != "影音文章" else { return }
+        if !categories.contains(trimmed) {
+            categories.append(trimmed)
+        }
+    }
+
     func showToast(_ msg: String) {
         toastMessage = msg
         Task {
@@ -96,7 +128,8 @@ final class LibraryViewModel: ObservableObject {
            let bundle = try? JSONDecoder().decode(LibraryBundle.self, from: data) {
             items = bundle.items
             collections = bundle.collections
-            categories = bundle.categories.isEmpty ? AppConstants.defaultCategories : bundle.categories
+            let filteredCats = bundle.categories.filter { $0 != "影音文章" && $0 != "其他" && $0 != "生活靈感" && $0 != "食譜料理" }
+            categories = filteredCats.isEmpty ? AppConstants.defaultCategories : filteredCats
         } else {
             collections = [TripCollection(id: "col-tokyo-2027", name: "2027 東京美食伴手禮行", icon: "🗼")]
             items = Self.starterDemoItems()
@@ -159,7 +192,8 @@ final class LibraryViewModel: ObservableObject {
                 collectionIds: [],
                 settings: settings
             )
-            let dedup = DeduplicationService.insertOrDeduplicate(existing: items, incoming: organized)
+            ensureCategoryRegistered(organized.category)
+        let dedup = DeduplicationService.insertOrDeduplicate(existing: items, incoming: organized)
             items = dedup.items
             if dedup.wasDuplicate { mergedCount += 1 } else { importedCount += 1 }
         }
@@ -180,6 +214,7 @@ final class LibraryViewModel: ObservableObject {
             collectionIds: collectionIds,
             settings: settings
         )
+        ensureCategoryRegistered(organized.category)
         let dedup = DeduplicationService.insertOrDeduplicate(existing: items, incoming: organized)
         items = dedup.items
         saveToDisk()

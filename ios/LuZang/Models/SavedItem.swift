@@ -5,7 +5,7 @@ enum AppConstants {
     static let appGroupId = "group.com.luzang.shared"
     static let pendingSharesFolder = "PendingShares"
     static let defaultCategories = [
-        "美食餐廳", "旅遊景點", "伴手禮購物", "食譜料理", "生活靈感", "影音文章", "其他"
+        "美食餐廳", "旅遊景點", "伴手禮購物"
     ]
 
     static func categoryIcon(_ category: String) -> String {
@@ -15,7 +15,8 @@ enum AppConstants {
         case "伴手禮購物": return "🛍️"
         case "食譜料理": return "🍳"
         case "生活靈感": return "🏡"
-        case "影音文章": return "🎬"
+        case "住宿飯店": return "🏨"
+        case "待分類": return "📥"
         default: return "📌"
         }
     }

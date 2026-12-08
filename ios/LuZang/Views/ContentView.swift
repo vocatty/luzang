@@ -7,6 +7,8 @@ struct ContentView: View {
     @State private var selectedItem: SavedItem?
     @State private var showNewCollectionAlert = false
     @State private var newCollectionName = ""
+    @State private var showNewCategoryAlert = false
+    @State private var newCategoryName = ""
     @State private var renamingCollection: TripCollection?
     @State private var renameCollectionName = ""
 
@@ -86,7 +88,7 @@ struct ContentView: View {
                             filterChip(title: "✨ 全部 (\(vm.items.count))", active: vm.selectedCategory == nil) {
                                 vm.selectedCategory = nil
                             }
-                            ForEach(vm.categories, id: \.self) { cat in
+                            ForEach(vm.visibleCategories, id: \.self) { cat in
                                 filterChip(
                                     title: "\(AppConstants.categoryIcon(cat)) \(cat)",
                                     active: vm.selectedCategory == cat
@@ -288,6 +290,13 @@ struct ContentView: View {
                     vm.addCollection(name: name.isEmpty ? "新行程 \(vm.collections.count + 1)" : name)
                 }
             }
+            .alert("新增自訂分類", isPresented: $showNewCategoryAlert) {
+                TextField("例如：住宿飯店、咖啡廳", text: $newCategoryName)
+                Button("取消", role: .cancel) {}
+                Button("建立") {
+                    vm.addCustomCategory(newCategoryName)
+                }
+            }
             .alert("重新命名行程", isPresented: Binding(
                 get: { renamingCollection != nil },
                 set: { if !$0 { renamingCollection = nil } }
@@ -362,8 +371,18 @@ struct ContentView: View {
                     }
 
                     VStack(alignment: .leading, spacing: 4) {
-                        sidebarSectionTitle("智慧分類")
-                        ForEach(vm.categories, id: \.self) { cat in
+                        HStack {
+                            sidebarSectionTitle("智慧分類")
+                            Spacer()
+                            Button {
+                                newCategoryName = ""
+                                showNewCategoryAlert = true
+                            } label: {
+                                Image(systemName: "plus.circle")
+                                    .font(.subheadline)
+                            }
+                        }
+                        ForEach(vm.visibleCategories, id: \.self) { cat in
                             let count = vm.items.filter { !$0.deleted && $0.category == cat }.count
                             sidebarRow(
                                 icon: nil,
@@ -634,7 +653,9 @@ struct ItemCardView: View {
     private func plainPreview(_ text: String) -> String {
         text
             .replacingOccurrences(of: #"#{1,4}\s*"#, with: "", options: .regularExpression)
+            .replacingOccurrences(of: #"^[-•・]\s*"#, with: "", options: .regularExpression)
             .replacingOccurrences(of: "**", with: "")
+            .replacingOccurrences(of: "\n- ", with: " · ")
             .replacingOccurrences(of: "\n", with: " ")
             .trimmingCharacters(in: .whitespacesAndNewlines)
     }

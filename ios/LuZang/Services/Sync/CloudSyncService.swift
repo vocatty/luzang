@@ -31,18 +31,30 @@ actor CloudSyncService {
             return SyncResult(bundle: out, dedupRemovedCount: dedup.removedCount, message: "本機資料已保存")
 
         case .googleDrive:
+            if let bm = settings.linkedFolderBookmark {
+                return try syncWithLinkedFolder(bookmarkData: bm, folderName: settings.syncFolderName, localBundle: localBundle)
+            }
             return try await syncGoogleDrive(localBundle: localBundle, settings: settings)
 
         case .icloud:
+            if let bm = settings.linkedFolderBookmark {
+                return try syncWithLinkedFolder(bookmarkData: bm, folderName: settings.syncFolderName, localBundle: localBundle)
+            }
             return try await syncICloudDrive(localBundle: localBundle, settings: settings)
 
         case .webdav:
             return try await syncWebDAV(localBundle: localBundle, settings: settings)
 
         case .dropbox:
+            if let bm = settings.linkedFolderBookmark {
+                return try syncWithLinkedFolder(bookmarkData: bm, folderName: settings.syncFolderName, localBundle: localBundle)
+            }
             return try await syncDropbox(localBundle: localBundle, settings: settings)
 
         case .onedrive:
+            if let bm = settings.linkedFolderBookmark {
+                return try syncWithLinkedFolder(bookmarkData: bm, folderName: settings.syncFolderName, localBundle: localBundle)
+            }
             return try await syncOneDrive(localBundle: localBundle, settings: settings)
 
         case .customRest:
@@ -308,6 +320,35 @@ actor CloudSyncService {
     }
 
     // MARK: - 5. iOS 檔案 App 萬用雙向同步（支援任何掛載於 Files App 的雲端空間）
+
+    func syncWithLinkedFolder(bookmarkData: Data, folderName: String, localBundle: LibraryBundle) throws -> SyncResult {
+        var isStale = false
+        let baseURL = try URL(resolvingBookmarkData: bookmarkData, options: [], relativeTo: nil, bookmarkDataIsStale: &isStale)
+        let accessed = baseURL.startAccessingSecurityScopedResource()
+        defer { if accessed { baseURL.stopAccessingSecurityScopedResource() } }
+
+        let cleanFolder = folderName.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty ? "Collist" : folderName
+        let targetDir: URL
+        if baseURL.lastPathComponent.caseInsensitiveCompare(cleanFolder) == .orderedSame {
+            targetDir = baseURL
+        } else {
+            targetDir = baseURL.appendingPathComponent(cleanFolder, isDirectory: true)
+            try FileManager.default.createDirectory(at: targetDir, withIntermediateDirectories: true)
+        }
+        let fileURL = targetDir.appendingPathComponent("library.json")
+
+        var remote = LibraryBundle()
+        if FileManager.default.fileExists(atPath: fileURL.path),
+           let data = try? Data(contentsOf: fileURL),
+           let decoded = try? JSONDecoder().decode(LibraryBundle.self, from: data) {
+            remote = decoded
+        }
+
+        let (merged, removed) = mergeBundles(local: localBundle, remote: remote)
+        let payload = try encodePrettyJSON(merged)
+        try payload.write(to: fileURL, options: [.atomic])
+        return SyncResult(bundle: merged, dedupRemovedCount: removed, message: "已自動同步至「\(targetDir.lastPathComponent)/library.json」")
+    }
 
     func syncWithLocalFile(url: URL, localBundle: LibraryBundle) throws -> SyncResult {
         let accessed = url.startAccessingSecurityScopedResource()

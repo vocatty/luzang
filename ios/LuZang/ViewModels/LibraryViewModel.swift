@@ -614,6 +614,27 @@ final class LibraryViewModel: ObservableObject {
         }
     }
 
+    func linkDriveFolder(url: URL) async {
+        let accessed = url.startAccessingSecurityScopedResource()
+        defer { if accessed { url.stopAccessingSecurityScopedResource() } }
+        do {
+            let bookmark = try url.bookmarkData(options: .minimalBookmark, includingResourceValuesForKeys: nil, relativeTo: nil)
+            settings.linkedFolderBookmark = bookmark
+            settings.linkedFolderName = url.lastPathComponent
+            saveToDisk()
+            await syncWithCloud()
+        } catch {
+            showToast("無法記憶此資料夾權限：\(error.localizedDescription)")
+        }
+    }
+
+    func unlinkDriveFolder() {
+        settings.linkedFolderBookmark = nil
+        settings.linkedFolderName = ""
+        saveToDisk()
+        showToast("已解除連結雲端資料夾")
+    }
+
     func syncWithFilesApp(url: URL) async {
         isProcessing = true
         defer { isProcessing = false }

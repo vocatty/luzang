@@ -15,6 +15,7 @@ struct SettingsView: View {
     @State private var isTestingAI = false
     @State private var aiTestResult: (ok: Bool, message: String)? = nil
     @State private var showFileImporter = false
+    @State private var showFolderPicker = false
     @State private var showFileExporter = false
     @State private var exportDoc: LuZangJSONDocument?
     @State private var guideProvider: OAuthDriveProvider?
@@ -43,86 +44,104 @@ struct SettingsView: View {
                             Text(kind.displayName).tag(kind)
                         }
                     }
-                    TextField("雲端同步資料夾名稱（預設 Collist）", text: $vm.settings.syncFolderName)
-                    HStack(spacing: 8) {
-                        Text("預設快選：")
+
+                    if vm.settings.storageProvider == .local {
+                        Text("目前資料自動儲存在手機本機。若需跨裝置同步，可於上方選擇 Google Drive、OneDrive、Dropbox、iCloud 或自建伺服器。")
                             .font(.caption)
                             .foregroundStyle(.secondary)
-                        ForEach(["Collist", "旅藏"], id: \.self) { preset in
-                            Button(preset) {
-                                vm.settings.syncFolderName = preset
-                                vm.saveToDisk()
+                    } else {
+                        TextField("雲端同步資料夾名稱（預設 Collist）", text: $vm.settings.syncFolderName)
+                        HStack(spacing: 8) {
+                            Text("預設快選：")
+                                .font(.caption)
+                                .foregroundStyle(.secondary)
+                            ForEach(["Collist", "旅藏"], id: \.self) { preset in
+                                Button(preset) {
+                                    vm.settings.syncFolderName = preset
+                                    vm.saveToDisk()
+                                }
+                                .font(.caption.weight(.semibold))
+                                .buttonStyle(.bordered)
+                                .tint(vm.settings.syncFolderName == preset ? .accentColor : .secondary)
                             }
-                            .font(.caption.weight(.semibold))
-                            .buttonStyle(.bordered)
-                            .tint(vm.settings.syncFolderName == preset ? .accentColor : .secondary)
+                            Spacer()
                         }
-                        Spacer()
-                    }
-                    Text("首次建立雲端同步時，若雲端尚未有此資料夾會自動為您建立。")
-                        .font(.caption2)
-                        .foregroundStyle(.secondary)
 
-                    switch vm.settings.storageProvider {
-                    case .googleDrive:
-                        TextField("Google OAuth Client ID", text: $vm.settings.googleOAuthClientId)
-                            .textInputAutocapitalization(.never)
-                        oauthSignInBlock(
-                            provider: .googleDrive,
-                            clientId: vm.settings.googleOAuthClientId,
-                            tokenBinding: $googleToken
-                        )
-                        Button("📂 開啟 Google Drive（查看或選取同步檔）") {
-                            openDriveAppOrWeb(for: .googleDrive)
+                        switch vm.settings.storageProvider {
+                        case .googleDrive, .dropbox, .onedrive, .icloud:
+                            VStack(alignment: .leading, spacing: 6) {
+                                Button {
+                                    showFolderPicker = true
+                                } label: {
+                                    HStack {
+                                        Text(vm.settings.linkedFolderBookmark == nil
+                                             ? "📂 選擇 \(vm.settings.storageProvider.displayName) 資料夾（免 Client ID）"
+                                             : "✅ 已連結：\(vm.settings.linkedFolderName)（點此更換）")
+                                            .font(.subheadline.weight(.semibold))
+                                        Spacer()
+                                    }
+                                }
+                                Text("選好資料夾後，首次同步會自動建立 \(vm.settings.syncFolderName.isEmpty ? "Collist" : vm.settings.syncFolderName)/library.json 並記憶路徑，之後一鍵即可雙向同步。")
+                                    .font(.caption2)
+                                    .foregroundStyle(.secondary)
+                                if vm.settings.linkedFolderBookmark != nil {
+                                    Button("解除連結此資料夾", role: .destructive) {
+                                        vm.unlinkDriveFolder()
+                                    }
+                                    .font(.caption)
+                                }
+                            }
+
+                            if vm.settings.storageProvider != .icloud {
+                                DisclosureGroup("⚙️ 進階：改用 OAuth API / 手動 Token") {
+                                    if vm.settings.storageProvider == .googleDrive {
+                                        TextField("Google OAuth Client ID", text: $vm.settings.googleOAuthClientId)
+                                            .textInputAutocapitalization(.never)
+                                        oauthSignInBlock(provider: .googleDrive, clientId: vm.settings.googleOAuthClientId, tokenBinding: $googleToken)
+                                        SecureField("或手動貼上 Access Token（選填）", text: $googleToken)
+                                    } else if vm.settings.storageProvider == .dropbox {
+                                        TextField("Dropbox App Key (Client ID)", text: $vm.settings.dropboxClientId)
+                                            .textInputAutocapitalization(.never)
+                                        oauthSignInBlock(provider: .dropbox, clientId: vm.settings.dropboxClientId, tokenBinding: $dropboxToken)
+                                        SecureField("或手動貼上 Dropbox Access Token（選填）", text: $dropboxToken)
+                                    } else if vm.settings.storageProvider == .onedrive {
+                                        TextField("OneDrive Azure App Client ID", text: $vm.settings.onedriveClientId)
+                                            .textInputAutocapitalization(.never)
+                                        oauthSignInBlock(provider: .onedrive, clientId: vm.settings.onedriveClientId, tokenBinding: $onedriveToken)
+                                        SecureField("或手動貼上 OneDrive Access Token（選填）", text: $onedriveToken)
+                                    }
+                                }
+                                .font(.caption)
+                            }
+                        case .webdav:
+                            Text("自建雲端伺服器（NAS / Nextcloud / WebDAV）：首次連線同步會自動建立 \(vm.settings.syncFolderName.isEmpty ? "Collist" : vm.settings.syncFolderName)/library.json。")
+                                .font(.caption2)
+                                .foregroundStyle(.secondary)
+                            TextField("WebDAV 伺服器網址（如 https://nas/dav）", text: $vm.settings.webdavUrl)
+                                .keyboardType(.URL)
+                                .textInputAutocapitalization(.never)
+                            TextField("WebDAV 帳號", text: $vm.settings.webdavUsername)
+                                .textInputAutocapitalization(.never)
+                            SecureField("WebDAV 密碼", text: $webdavPassword)
+                        case .customRest:
+                            Text("自建 REST 端點（GET / PUT JSON）：")
+                                .font(.caption2)
+                                .foregroundStyle(.secondary)
+                            TextField("自訂儲存 URL (GET/PUT JSON)", text: $vm.settings.customRestUrl)
+                                .keyboardType(.URL)
+                                .textInputAutocapitalization(.never)
+                            SecureField("Bearer Token（可選）", text: $customRestToken)
+                        case .local:
+                            EmptyView()
                         }
-                        .font(.caption.weight(.semibold))
-                        SecureField("或手動貼上 Access Token（選填）", text: $googleToken)
-                    case .icloud:
-                        Text("將原生同步至 iCloud Drive 的 Documents/\(vm.settings.syncFolderName)/library.json（需 Xcode 啟用 iCloud 權限）。")
-                            .font(.caption)
-                            .foregroundStyle(.secondary)
-                    case .webdav:
-                        TextField("WebDAV 伺服器網址（如 https://nas/dav）", text: $vm.settings.webdavUrl)
-                            .keyboardType(.URL)
-                            .textInputAutocapitalization(.never)
-                        TextField("WebDAV 帳號", text: $vm.settings.webdavUsername)
-                            .textInputAutocapitalization(.never)
-                        SecureField("WebDAV 密碼", text: $webdavPassword)
-                    case .dropbox:
-                        TextField("Dropbox App Key (Client ID)", text: $vm.settings.dropboxClientId)
-                            .textInputAutocapitalization(.never)
-                        oauthSignInBlock(
-                            provider: .dropbox,
-                            clientId: vm.settings.dropboxClientId,
-                            tokenBinding: $dropboxToken
-                        )
-                        SecureField("或手動貼上 Dropbox Access Token（選填）", text: $dropboxToken)
-                    case .onedrive:
-                        TextField("OneDrive Azure App Client ID", text: $vm.settings.onedriveClientId)
-                            .textInputAutocapitalization(.never)
-                        oauthSignInBlock(
-                            provider: .onedrive,
-                            clientId: vm.settings.onedriveClientId,
-                            tokenBinding: $onedriveToken
-                        )
-                        SecureField("或手動貼上 OneDrive Access Token（選填）", text: $onedriveToken)
-                    case .customRest:
-                        TextField("自訂儲存 URL (GET/PUT JSON)", text: $vm.settings.customRestUrl)
-                            .keyboardType(.URL)
-                            .textInputAutocapitalization(.never)
-                        SecureField("Bearer Token（可選）", text: $customRestToken)
-                    case .local:
-                        Text("目前僅儲存在本機 iPhone，不上傳外部空間。")
-                            .font(.caption)
-                            .foregroundStyle(.secondary)
-                    }
 
-                    Button("☁️ 儲存並立即同步") {
-                        saveAllSecrets()
-                        Task { await vm.syncWithCloud() }
+                        Button("☁️ 儲存並立即同步") {
+                            saveAllSecrets()
+                            Task { await vm.syncWithCloud() }
+                        }
                     }
                 } header: {
-                    Text("跨裝置儲存同步空間（預設 Google Drive，可自由切換）")
+                    Text("跨裝置儲存同步空間（預設本機，可自由切換）")
                 }
 
                 // 區塊 2：混合免費 AI + 多供應商 BYOK API Key
@@ -269,6 +288,15 @@ struct SettingsView: View {
             ) { result in
                 if case .success(let urls) = result, let url = urls.first {
                     Task { await vm.syncWithFilesApp(url: url) }
+                }
+            }
+            .fileImporter(
+                isPresented: $showFolderPicker,
+                allowedContentTypes: [.folder],
+                allowsMultipleSelection: false
+            ) { result in
+                if case .success(let urls) = result, let url = urls.first {
+                    Task { await vm.linkDriveFolder(url: url) }
                 }
             }
             .fileExporter(

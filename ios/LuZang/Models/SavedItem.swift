@@ -167,13 +167,13 @@ enum StorageProviderKind: String, Codable, CaseIterable, Identifiable {
 
     var displayName: String {
         switch self {
-        case .googleDrive: return "Google Drive（預設）"
+        case .googleDrive: return "Google Drive"
         case .icloud: return "Apple iCloud Drive"
         case .webdav: return "WebDAV（NAS / Nextcloud / pCloud）"
         case .dropbox: return "Dropbox"
         case .onedrive: return "Microsoft OneDrive"
         case .customRest: return "自訂 REST 儲存空間"
-        case .local: return "僅存於本機 iPhone"
+        case .local: return "僅存於本機 iPhone（預設）"
         }
     }
 }
@@ -218,6 +218,8 @@ struct AppSettings: Codable {
     var themeMode: AppThemeMode = .lightCream
     var storageProvider: StorageProviderKind = .local
     var syncFolderName: String = "Collist"
+    var linkedFolderBookmark: Data? = nil
+    var linkedFolderName: String = ""
     var googleOAuthClientId: String = ""
     var dropboxClientId: String = ""
     var onedriveClientId: String = ""
@@ -239,6 +241,8 @@ struct AppSettings: Codable {
         storageProvider = try c.decodeIfPresent(StorageProviderKind.self, forKey: .storageProvider) ?? .local
         let rawFolder = try c.decodeIfPresent(String.self, forKey: .syncFolderName) ?? "Collist"
         syncFolderName = (rawFolder.isEmpty || rawFolder == "LuZang") ? "Collist" : rawFolder
+        linkedFolderBookmark = try c.decodeIfPresent(Data.self, forKey: .linkedFolderBookmark)
+        linkedFolderName = try c.decodeIfPresent(String.self, forKey: .linkedFolderName) ?? ""
         googleOAuthClientId = try c.decodeIfPresent(String.self, forKey: .googleOAuthClientId) ?? ""
         dropboxClientId = try c.decodeIfPresent(String.self, forKey: .dropboxClientId) ?? ""
         onedriveClientId = try c.decodeIfPresent(String.self, forKey: .onedriveClientId) ?? ""

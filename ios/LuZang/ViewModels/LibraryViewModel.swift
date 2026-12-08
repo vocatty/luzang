@@ -111,6 +111,44 @@ final class LibraryViewModel: ObservableObject {
         }
     }
 
+    private func autoAssignCountryCollection(for item: SavedItem) -> SavedItem {
+        guard item.collectionIds.isEmpty,
+              let country = item.country?.trimmingCharacters(in: .whitespacesAndNewlines),
+              !country.isEmpty else {
+            return item
+        }
+        var updated = item
+        if let existing = collections.first(where: { $0.name == country || $0.name.contains(country) }) {
+            updated.collectionIds.append(existing.id)
+        } else {
+            let newCol = TripCollection(name: country, icon: flagEmoji(for: country))
+            collections.append(newCol)
+            updated.collectionIds.append(newCol.id)
+        }
+        return updated
+    }
+
+    private func flagEmoji(for country: String) -> String {
+        switch country {
+        case "日本": return "🇯🇵"
+        case "越南": return "🇻🇳"
+        case "韓國": return "🇰🇷"
+        case "台灣", "臺灣": return "🇹🇼"
+        case "泰國": return "🇹🇭"
+        case "新加坡": return "🇸🇬"
+        case "香港": return "🇭🇰"
+        case "澳門": return "🇲🇴"
+        case "馬來西亞": return "🇲🇾"
+        case "印尼": return "🇮🇩"
+        case "法國": return "🇫🇷"
+        case "英國": return "🇬🇧"
+        case "義大利": return "🇮🇹"
+        case "美國": return "🇺🇸"
+        case "澳洲": return "🇦🇺"
+        default: return "🌍"
+        }
+    }
+
     func showToast(_ msg: String) {
         toastMessage = msg
         Task {
@@ -185,15 +223,16 @@ final class LibraryViewModel: ObservableObject {
             }
             try? FileManager.default.removeItem(at: file)
 
-            let organized = await aiService.organize(
+            let organizedRaw = await aiService.organize(
                 url: payload.url,
                 pastedText: payload.text,
                 imagesData: imgDatas,
                 collectionIds: [],
                 settings: settings
             )
+            let organized = autoAssignCountryCollection(for: organizedRaw)
             ensureCategoryRegistered(organized.category)
-        let dedup = DeduplicationService.insertOrDeduplicate(existing: items, incoming: organized)
+            let dedup = DeduplicationService.insertOrDeduplicate(existing: items, incoming: organized)
             items = dedup.items
             if dedup.wasDuplicate { mergedCount += 1 } else { importedCount += 1 }
         }
@@ -207,13 +246,14 @@ final class LibraryViewModel: ObservableObject {
         isProcessing = true
         defer { isProcessing = false }
 
-        let organized = await aiService.organize(
+        let organizedRaw = await aiService.organize(
             url: url,
             pastedText: text,
             imagesData: imagesData,
             collectionIds: collectionIds,
             settings: settings
         )
+        let organized = autoAssignCountryCollection(for: organizedRaw)
         ensureCategoryRegistered(organized.category)
         let dedup = DeduplicationService.insertOrDeduplicate(existing: items, incoming: organized)
         items = dedup.items

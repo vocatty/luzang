@@ -1,5 +1,6 @@
 import Foundation
 import MapKit
+import NaturalLanguage
 import UIKit
 import Vision
 
@@ -346,11 +347,12 @@ actor AIOrganizerService {
     // MARK: - Apple MapKit 免費查證地址與經緯度
 
     func enrichWithMapKit(_ item: SavedItem) async -> SavedItem {
-        guard ["美食餐廳", "旅遊景點", "伴手禮購物"].contains(item.category) else { return item }
+        let allowed = ["美食餐廳", "旅遊景點", "伴手禮購物", "待分類"].contains(item.category)
+        guard allowed else { return item }
         if item.placeInfo?.latitude != nil && item.placeInfo?.longitude != nil { return item }
 
         let explicitTarget = item.placeInfo?.address ?? item.souvenirInfo?.whereToBuy ?? item.originalName
-        if explicitTarget == nil && !item.subItems.isEmpty { return item }
+        if explicitTarget == nil && (!item.subItems.isEmpty || item.category == "待分類") { return item }
         let target = explicitTarget ?? item.title
         let query = [target, item.city, item.country].compactMap { $0 }.joined(separator: " ")
         guard !query.trimmingCharacters(in: .whitespaces).isEmpty else { return item }
@@ -525,20 +527,25 @@ actor AIOrganizerService {
         }
 
         let cityPairs: [(String, String, String)] = [
-            ("東京", "東京", "日本"), ("銀座", "東京", "日本"), ("新宿", "東京", "日本"), ("澀谷", "東京", "日本"), ("淺草", "東京", "日本"),
-            ("京都", "京都", "日本"), ("大阪", "大阪", "日本"), ("北海道", "北海道", "日本"), ("札幌", "札幌", "日本"),
-            ("沖繩", "沖繩", "日本"), ("福岡", "福岡", "日本"), ("名古屋", "名古屋", "日本"),
-            ("首爾", "首爾", "韓國"), ("釜山", "釜山", "韓國"), ("濟州", "濟州", "韓國"),
-            ("台北", "台北", "台灣"), ("台中", "台中", "台灣"), ("台南", "台南", "台灣"), ("高雄", "高雄", "台灣"),
-            ("曼谷", "曼谷", "泰國"), ("清邁", "清邁", "泰國"), ("普吉", "普吉", "泰國"),
-            ("胡志明", "胡志明", "越南"), ("河內", "河內", "越南"), ("峴港", "峴港", "越南"), ("富國島", "富國島", "越南"),
-            ("新加坡", "新加坡", "新加坡"), ("香港", "香港", "香港"), ("澳門", "澳門", "澳門"),
-            ("吉隆坡", "吉隆坡", "馬來西亞"), ("峇里島", "峇里島", "印尼"),
-            ("巴黎", "巴黎", "法國"), ("倫敦", "倫敦", "英國"), ("紐約", "紐約", "美國"), ("雪梨", "雪梨", "澳洲")
+            ("東京", "東京", "日本"), ("tokyo", "東京", "日本"), ("銀座", "東京", "日本"), ("ginza", "東京", "日本"),
+            ("新宿", "東京", "日本"), ("shinjuku", "東京", "日本"), ("澀谷", "東京", "日本"), ("shibuya", "東京", "日本"), ("淺草", "東京", "日本"),
+            ("京都", "京都", "日本"), ("kyoto", "京都", "日本"), ("大阪", "大阪", "日本"), ("osaka", "大阪", "日本"),
+            ("北海道", "北海道", "日本"), ("hokkaido", "北海道", "日本"), ("札幌", "札幌", "日本"), ("sapporo", "札幌", "日本"),
+            ("沖繩", "沖繩", "日本"), ("okinawa", "沖繩", "日本"), ("福岡", "福岡", "日本"), ("fukuoka", "福岡", "日本"), ("名古屋", "名古屋", "日本"),
+            ("首爾", "首爾", "韓國"), ("seoul", "首爾", "韓國"), ("釜山", "釜山", "韓國"), ("busan", "釜山", "韓國"), ("濟州", "濟州", "韓國"),
+            ("台北", "台北", "台灣"), ("taipei", "台北", "台灣"), ("台中", "台中", "台灣"), ("台南", "台南", "台灣"), ("高雄", "高雄", "台灣"),
+            ("曼谷", "曼谷", "泰國"), ("bangkok", "曼谷", "泰國"), ("清邁", "清邁", "泰國"), ("chiang mai", "清邁", "泰國"), ("普吉", "普吉", "泰國"),
+            ("胡志明", "胡志明", "越南"), ("ho chi minh", "胡志明", "越南"), ("saigon", "胡志明", "越南"),
+            ("河內", "河內", "越南"), ("hanoi", "河內", "越南"), ("峴港", "峴港", "越南"), ("da nang", "峴港", "越南"),
+            ("富國島", "富國島", "越南"), ("phu quoc", "富國島", "越南"), ("會安", "會安", "越南"), ("hoi an", "會安", "越南"),
+            ("新加坡", "新加坡", "新加坡"), ("singapore", "新加坡", "新加坡"), ("香港", "香港", "香港"), ("澳門", "澳門", "澳門"),
+            ("吉隆坡", "吉隆坡", "馬來西亞"), ("kuala lumpur", "吉隆坡", "馬來西亞"), ("峇里島", "峇里島", "印尼"), ("bali", "峇里島", "印尼"),
+            ("巴黎", "巴黎", "法國"), ("paris", "巴黎", "法國"), ("倫敦", "倫敦", "英國"), ("london", "倫敦", "英國"),
+            ("紐約", "紐約", "美國"), ("new york", "紐約", "美國"), ("雪梨", "雪梨", "澳洲"), ("sydney", "雪梨", "澳洲")
         ]
         var detectedCity: String?
         var detectedCountry: String?
-        for (keyword, city, country) in cityPairs where lower.contains(keyword.lowercased()) {
+        for (keyword, city, country) in cityPairs where lower.contains(keyword) {
             detectedCity = city
             detectedCountry = country
             break
@@ -546,7 +553,7 @@ actor AIOrganizerService {
         if detectedCountry == nil {
             let countryPairs: [(String, String)] = [
                 ("日本", "日本"), ("japan", "日本"),
-                ("越南", "越南"), ("vietnam", "越南"),
+                ("越南", "越南"), ("vietnam", "越南"), ("việt nam", "越南"),
                 ("韓國", "韓國"), ("korea", "韓國"),
                 ("台灣", "台灣"), ("臺灣", "台灣"), ("taiwan", "台灣"),
                 ("泰國", "泰國"), ("thailand", "泰國"),
@@ -564,11 +571,21 @@ actor AIOrganizerService {
             }
         }
 
+        // Apple NaturalLanguage 命名實體辨識（輔助偵測地名與店家／品牌名）
+        let ner = extractNamedEntities(from: combinedText)
+        if detectedCity == nil, let nerPlace = ner.places.first, nerPlace.count >= 2, nerPlace.count <= 20 {
+            if let mapped = cityPairs.first(where: { nerPlace.lowercased().contains($0.0) }) {
+                detectedCity = mapped.1
+                detectedCountry = detectedCountry ?? mapped.2
+            }
+        }
+
         let firstLine = combinedText.split(separator: "\n").map(String.init).first(where: { !$0.hasPrefix("【") && !$0.isEmpty })
         let rawTitle = webTitle ?? firstLine.map { String($0.prefix(60)) } ?? (archivedImages.isEmpty ? (url ?? "未命名收藏") : "照片／截圖收藏")
         let title = cleanSocialTitle(rawTitle)
 
         let originalName = extractOriginalName(from: title + "\n" + String(combinedText.prefix(400)))
+            ?? ner.orgs.first(where: { !["Instagram", "Threads", "TikTok", "YouTube", "Facebook"].contains($0) })
         let payment = firstRegexMatch(in: combinedText, pattern: #"(?:付款方式|支付方式)[：:]\s*([^\n]+)"#)
             ?? firstRegexMatch(in: combinedText, pattern: #"(只收現金|僅收現金|可刷卡[^\n，,。)）;；]*|支援\s*(?:刷卡|Suica|ICOCA|PayPay|Apple Pay)[^\n，,。)）;；]*)"#)
         let seasonal = firstRegexMatch(in: combinedText, pattern: #"(?:適合季節|限定期間|季節限定|期間限定)[：:]\s*([^\n]+)"#)
@@ -647,9 +664,9 @@ actor AIOrganizerService {
             country: detectedCountry,
             city: detectedCity,
             collectionIds: collectionIds,
-            tags: [detectedCountry, detectedCity, category].compactMap { $0 },
-            completeness: scrapeIncomplete ? "needs_supplement" : "complete",
-            supplementReason: scrapeIncomplete ? "原社群連結受登入牆限制，建議補傳截圖或貼文內文以補齊完整介紹。" : nil,
+            tags: Array(NSOrderedSet(array: [detectedCountry, detectedCity, category].compactMap { $0 })) as? [String] ?? [],
+            completeness: (scrapeIncomplete || combinedText.trimmingCharacters(in: .whitespacesAndNewlines).count < 20) ? "needs_supplement" : "complete",
+            supplementReason: (scrapeIncomplete || combinedText.trimmingCharacters(in: .whitespacesAndNewlines).count < 20) ? "目前取得的貼文文字較少，點選下方可一鍵補傳截圖或貼文內容。" : nil,
             detailedGuide: guide,
             highlights: highlights,
             warnings: warnings,
@@ -663,6 +680,27 @@ actor AIOrganizerService {
             archivedImages: archivedImages,
             aiProviderUsed: "ios-on-device-free"
         )
+    }
+
+    private func extractNamedEntities(from text: String) -> (places: [String], orgs: [String]) {
+        let sample = String(text.prefix(1200))
+        guard !sample.isEmpty else { return ([], []) }
+        let tagger = NLTagger(tagSchemes: [.nameType])
+        tagger.string = sample
+        var places: [String] = []
+        var orgs: [String] = []
+        let options: NLTagger.Options = [.omitPunctuation, .omitWhitespace, .joinNames]
+        tagger.enumerateTags(in: sample.startIndex..<sample.endIndex, unit: .word, scheme: .nameType, options: options) { tag, tokenRange in
+            let token = String(sample[tokenRange]).trimmingCharacters(in: .whitespacesAndNewlines)
+            guard token.count >= 2 else { return true }
+            if tag == .placeName, !places.contains(token) {
+                places.append(token)
+            } else if tag == .organizationName, !orgs.contains(token) {
+                orgs.append(token)
+            }
+            return true
+        }
+        return (places, orgs)
     }
 
     private func cleanSocialTitle(_ raw: String) -> String {

@@ -291,7 +291,7 @@ struct ContentView: View {
         VStack(alignment: .leading, spacing: 0) {
             HStack {
                 VStack(alignment: .leading, spacing: 2) {
-                    Text("旅藏 LuZang")
+                    Text("旅藏 · Collist")
                         .font(.title3.weight(.bold))
                     Text("共 \(vm.items.filter { !$0.deleted }.count) 筆收藏")
                         .font(.caption)

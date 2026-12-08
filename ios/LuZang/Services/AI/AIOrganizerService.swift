@@ -164,10 +164,10 @@ actor AIOrganizerService {
 
         if let activeVideoURL {
             if ocrImagesData.isEmpty {
-                let keyframes = extractKeyframesFromVideo(at: activeVideoURL, maxFrames: 3)
+                let keyframes = extractKeyframesFromVideo(at: activeVideoURL, maxFrames: 10)
                 if !keyframes.isEmpty {
                     ocrImagesData = keyframes
-                    for (idx, frameData) in keyframes.enumerated() {
+                    for (idx, frameData) in keyframes.prefix(3).enumerated() {
                         let compressed = compressJPEG(frameData)
                         let b64 = compressed.base64EncodedString()
                         archivedImages.append(
@@ -175,7 +175,7 @@ actor AIOrganizerService {
                                 fileName: "video_frame_\(UUID().uuidString.prefix(8))_\(idx).jpg",
                                 mimeType: "image/jpeg",
                                 dataUrl: "data:image/jpeg;base64,\(b64)",
-                                caption: "短影音關鍵影格（自動擷取）"
+                                caption: "短影音關鍵影格（全片採樣）"
                             )
                         )
                     }
@@ -274,7 +274,7 @@ actor AIOrganizerService {
             "zh-Hant", "zh-Hans", "ja-JP", "en-US", "ko-KR",
             "th-TH", "vi-VN", "fr-FR", "de-DE", "es-ES", "it-IT", "pt-BR"
         ]
-        for data in imagesData.prefix(4) {
+        for data in imagesData.prefix(10) {
             guard let cgImage = UIImage(data: data)?.cgImage else { continue }
             let recognized = await withCheckedContinuation { (cont: CheckedContinuation<String, Never>) in
                 let req = VNRecognizeTextRequest { request, _ in
@@ -1032,6 +1032,7 @@ actor AIOrganizerService {
             ?? extractMetaContent(in: html, property: "og:video")
             ?? jsonLD.contentUrl
             ?? firstRegexMatch(in: html, pattern: #"<video[^>]+src=["']([^"']+\.mp4[^"']*)["']"#)
+            ?? extractEmbeddedVideoURL(in: html)
 
         let title = rawTitle.map { decodeHTMLEntities($0) }
         var desc = rawDesc.map { decodeHTMLEntities($0) }
@@ -1105,14 +1106,34 @@ actor AIOrganizerService {
         return (name, description, contentUrl, author, extraText)
     }
 
+    private func extractEmbeddedVideoURL(in html: String) -> String? {
+        let patterns = [
+            #""video_url"\s*:\s*"(https?:[^"]+)""#,
+            #""playAddr"\s*:\s*"(https?:[^"]+)""#,
+            #""downloadAddr"\s*:\s*"(https?:[^"]+)""#,
+            #"\\"video_url\\"\s*:\s*\\"(https?:[^"\\]+)\\""#
+        ]
+        for pat in patterns {
+            if let raw = firstRegexMatch(in: html, pattern: pat) {
+                let unescaped = raw
+                    .replacingOccurrences(of: "\\u0026", with: "&")
+                    .replacingOccurrences(of: "\\/", with: "/")
+                if unescaped.hasPrefix("http") {
+                    return unescaped
+                }
+            }
+        }
+        return nil
+    }
+
     private func downloadTemporaryShortVideo(from urlString: String) async -> URL? {
         guard let url = URL(string: urlString) else { return nil }
         var req = URLRequest(url: url)
-        req.timeoutInterval = 12
+        req.timeoutInterval = 18
         req.setValue("Mozilla/5.0 (iPhone; CPU iPhone OS 18_0 like Mac OS X) AppleWebKit/605.1.15", forHTTPHeaderField: "User-Agent")
         guard let (data, resp) = try? await URLSession.shared.data(for: req),
               (resp as? HTTPURLResponse)?.statusCode == 200,
-              !data.isEmpty, data.count <= 14 * 1024 * 1024 else {
+              !data.isEmpty, data.count <= 22 * 1024 * 1024 else {
             return nil
         }
         let mime = (resp as? HTTPURLResponse)?.mimeType?.lowercased() ?? ""
@@ -1133,12 +1154,17 @@ actor AIOrganizerService {
         generator.maximumSize = CGSize(width: 1280, height: 1280)
 
         var frames: [Data] = []
-        let count = max(1, maxFrames)
-        for idx in 0..<count {
-            let ratio = count == 1 ? 0.25 : (Double(idx) + 0.5) / Double(count)
+        let dynamicCount = min(max(3, maxFrames), max(3, Int(ceil(duration / 4.0))))
+        for idx in 0..<dynamicCount {
+            let ratio: Double
+            if dynamicCount == 1 {
+                ratio = 0.25
+            } else {
+                ratio = 0.05 + (0.87 * Double(idx) / Double(dynamicCount - 1))
+            }
             let time = CMTime(seconds: duration * ratio, preferredTimescale: 600)
             if let cgImg = try? generator.copyCGImage(at: time, actualTime: nil),
-               let data = UIImage(cgImage: cgImg).jpegData(compressionQuality: 0.78) {
+               let data = UIImage(cgImage: cgImg).jpegData(compressionQuality: 0.72) {
                 frames.append(data)
             }
         }
@@ -1208,7 +1234,7 @@ actor AIOrganizerService {
         let availableRecognizers = orderedLocalizers(from: orderedLocales)
         var bestResult = ""
         for recognizer in availableRecognizers.prefix(2) {
-            let transcript = await runSpeechRecognition(videoURL: videoURL, recognizer: recognizer, timeoutSeconds: 12)
+            let transcript = await runSpeechRecognition(videoURL: videoURL, recognizer: recognizer, timeoutSeconds: 22)
             if transcript.count > bestResult.count {
                 bestResult = transcript
             }
@@ -1233,6 +1259,7 @@ actor AIOrganizerService {
     private func runSpeechRecognition(videoURL: URL, recognizer: SFSpeechRecognizer, timeoutSeconds: TimeInterval) async -> String {
         let request = SFSpeechURLRecognitionRequest(url: videoURL)
         request.shouldReportPartialResults = false
+        request.taskHint = .dictation
 
         return await withCheckedContinuation { cont in
             let lock = NSLock()

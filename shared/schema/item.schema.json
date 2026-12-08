@@ -1,0 +1,179 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://luzang.local/schema/item.schema.json",
+  "title": "LuZang SavedItem",
+  "description": "旅藏（LuZang）跨平台（Web / iOS / Google Drive / iCloud）共用單筆收藏卡片資料契約",
+  "type": "object",
+  "required": [
+    "id",
+    "title",
+    "category",
+    "completeness",
+    "detailedGuide",
+    "createdAt",
+    "updatedAt"
+  ],
+  "properties": {
+    "id": { "type": "string", "description": "UUID v4" },
+    "title": { "type": "string", "description": "繁體中文卡片標題" },
+    "originalName": { "type": ["string", "null"], "description": "原文店名、景點名或商品品牌名（方便當地搜尋或詢問）" },
+    "category": {
+      "type": "string",
+      "description": "智慧中文主分類（預設 7 大類，可自訂擴充）",
+      "examples": [
+        "美食餐廳",
+        "旅遊景點",
+        "伴手禮購物",
+        "食譜料理",
+        "生活靈感",
+        "影音文章",
+        "其他"
+      ]
+    },
+    "subCategory": { "type": ["string", "null"], "description": "細分類，如拉麵、甜點、藥妝、機場伴手禮" },
+    "country": { "type": ["string", "null"], "description": "國家（繁體中文），如 日本、韓國、台灣" },
+    "city": { "type": ["string", "null"], "description": "城市或區域，如 東京、京都、大阪" },
+    "area": { "type": ["string", "null"], "description": "商圈或地段，如 銀座、祇園、道頓堀" },
+    "collectionIds": {
+      "type": "array",
+      "items": { "type": "string" },
+      "default": [],
+      "description": "所屬自訂行程資料夾 ID"
+    },
+    "tags": {
+      "type": "array",
+      "items": { "type": "string" },
+      "default": []
+    },
+    "completeness": {
+      "type": "string",
+      "enum": ["complete", "needs_supplement"],
+      "description": "內容完整度；社群反爬蟲抓不到內文時為 needs_supplement"
+    },
+    "supplementReason": { "type": ["string", "null"], "description": "標記待補充的原因說明" },
+    "detailedGuide": {
+      "type": "string",
+      "description": "防失效核心：獨立可讀的詳盡繁體中文介紹與攻略（支援 Markdown 分段）"
+    },
+    "highlights": {
+      "type": "array",
+      "items": { "type": "string" },
+      "default": [],
+      "description": "必看／必點／必買重點條列"
+    },
+    "warnings": {
+      "type": "array",
+      "items": { "type": "string" },
+      "default": [],
+      "description": "避雷、排隊、訂位或攜帶檢疫注意事項"
+    },
+    "placeInfo": {
+      "type": ["object", "null"],
+      "properties": {
+        "address": { "type": ["string", "null"] },
+        "nearestStation": { "type": ["string", "null"] },
+        "latitude": { "type": ["number", "null"] },
+        "longitude": { "type": ["number", "null"] },
+        "openingHours": { "type": ["string", "null"] },
+        "closedDays": { "type": ["string", "null"] },
+        "priceRange": { "type": ["string", "null"] },
+        "paymentMethods": { "type": ["string", "null"], "description": "付款方式（現金／刷卡／電子支付）" },
+        "seasonalNote": { "type": ["string", "null"], "description": "適合季節／限定期間" },
+        "reservationTip": { "type": ["string", "null"] },
+        "ticketPrice": { "type": ["string", "null"] },
+        "recommendedDuration": { "type": ["string", "null"] },
+        "mustOrder": { "type": "array", "items": { "type": "string" }, "default": [] }
+      }
+    },
+    "souvenirInfo": {
+      "type": ["object", "null"],
+      "properties": {
+        "brand": { "type": ["string", "null"] },
+        "whereToBuy": { "type": ["string", "null"], "description": "購買地點（含市區／機場分店資訊）" },
+        "priceAndTaxFree": { "type": ["string", "null"], "description": "參考售價與退稅資訊" },
+        "paymentMethods": { "type": ["string", "null"] },
+        "seasonalNote": { "type": ["string", "null"], "description": "季節／期間限定提示" },
+        "flavorOrSpecs": { "type": ["string", "null"], "description": "口感、口味與規格特色" },
+        "shelfLifeAndCarryTip": { "type": ["string", "null"], "description": "保存期限與冷藏／液體／檢疫攜帶提醒" }
+      }
+    },
+    "recipeOrGuideInfo": {
+      "type": ["object", "null"],
+      "properties": {
+        "ingredients": { "type": "array", "items": { "type": "string" }, "default": [] },
+        "steps": { "type": "array", "items": { "type": "string" }, "default": [] },
+        "actionItems": { "type": "array", "items": { "type": "string" }, "default": [] }
+      }
+    },
+    "subItems": {
+      "type": "array",
+      "default": [],
+      "description": "合輯型貼文／影片拆出的結構化子項目清單",
+      "items": {
+        "type": "object",
+        "required": ["id", "title", "category", "summary"],
+        "properties": {
+          "id": { "type": "string" },
+          "title": { "type": "string" },
+          "originalName": { "type": ["string", "null"] },
+          "category": { "type": "string" },
+          "summary": { "type": "string" },
+          "location": { "type": ["string", "null"] },
+          "price": { "type": ["string", "null"] },
+          "paymentMethods": { "type": ["string", "null"] },
+          "seasonalNote": { "type": ["string", "null"] },
+          "highlights": { "type": "array", "items": { "type": "string" }, "default": [] },
+          "latitude": { "type": ["number", "null"] },
+          "longitude": { "type": ["number", "null"] },
+          "checked": { "type": "boolean", "default": false },
+          "promotedItemId": { "type": ["string", "null"] }
+        }
+      }
+    },
+    "fieldProvenance": {
+      "type": "object",
+      "additionalProperties": {
+        "type": "string",
+        "enum": ["original", "verified_supplement", "user_edited"]
+      },
+      "default": {},
+      "description": "區分欄位來源：原文提取 / 地圖與AI查證補充 / 使用者手動編輯"
+    },
+    "sourceUrl": { "type": ["string", "null"] },
+    "mergedSourceUrls": {
+      "type": "array",
+      "items": { "type": "string" },
+      "default": [],
+      "description": "偵測到重複店家／商品／美食自動合併後，保留的其他參考來源網址"
+    },
+    "sourcePlatform": {
+      "type": "string",
+      "enum": ["youtube", "instagram", "threads", "tiktok", "facebook", "x", "web", "screenshot", "manual"],
+      "default": "web"
+    },
+    "sourceAuthor": { "type": ["string", "null"] },
+    "rawArchiveText": { "type": ["string", "null"], "description": "原始貼文內文、網頁正文、OCR文字或影片字幕備份" },
+    "archivedImages": {
+      "type": "array",
+      "default": [],
+      "description": "本地與雲端硬碟封存之圖片參照（含縮圖與上傳截圖）",
+      "items": {
+        "type": "object",
+        "required": ["id", "fileName", "mimeType"],
+        "properties": {
+          "id": { "type": "string" },
+          "fileName": { "type": "string" },
+          "mimeType": { "type": "string" },
+          "dataUrl": { "type": ["string", "null"], "description": "本機快取 Data URL（同步 Google Drive 時改存獨立圖片檔）" },
+          "remoteFileId": { "type": ["string", "null"], "description": "Google Drive File ID 或 iCloud 相對路徑" },
+          "caption": { "type": ["string", "null"] }
+        }
+      }
+    },
+    "aiProviderUsed": { "type": ["string", "null"] },
+    "parentItemId": { "type": ["string", "null"], "description": "若此卡片是由合輯子項目一鍵拆分而來，記錄來源主卡片 ID" },
+    "createdAt": { "type": "string", "format": "date-time" },
+    "updatedAt": { "type": "string", "format": "date-time" },
+    "deleted": { "type": "boolean", "default": false }
+  }
+}

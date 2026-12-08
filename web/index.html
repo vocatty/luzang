@@ -1,0 +1,298 @@
+<!DOCTYPE html>
+<html lang="zh-Hant" data-theme="light">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>旅藏｜防失效旅遊與靈感收藏庫</title>
+  <link rel="manifest" href="/manifest.webmanifest" />
+  <meta name="theme-color" content="#D96B43" />
+  <link
+    rel="stylesheet"
+    href="https://unpkg.com/leaflet@1.9.4/dist/leaflet.css"
+    crossorigin=""
+  />
+  <link rel="stylesheet" href="/css/styles.css" />
+</head>
+<body>
+  <div id="app" class="app-shell">
+    <!-- 左側導覽列 -->
+    <aside class="sidebar" id="sidebar">
+      <div class="brand-header">
+        <div class="brand-logo" aria-hidden="true">旅</div>
+        <div>
+          <div class="brand-title">旅藏</div>
+          <div class="brand-tagline">防失效收藏・智慧去重・跨端同步</div>
+        </div>
+        <button class="icon-btn mobile-only" id="closeSidebarBtn" title="關閉側欄">✕</button>
+      </div>
+
+      <button class="btn-primary btn-full add-main-btn" id="openIngestBtn">
+        <span>＋</span> 新增收藏（網址／截圖／貼文）
+      </button>
+
+      <div class="sidebar-scroll">
+        <div class="nav-section">
+          <div class="nav-label">快速檢視</div>
+          <button class="nav-item active" data-filter-type="all">
+            <span>✨ 全部收藏</span>
+            <span class="badge-count" id="countAll">0</span>
+          </button>
+          <button class="nav-item" data-filter-type="needs_supplement">
+            <span>📝 待補充資料</span>
+            <span class="badge-count warn" id="countSupplement">0</span>
+          </button>
+          <button class="nav-item" data-filter-type="compilation">
+            <span>📚 合輯懶人包</span>
+            <span class="badge-count" id="countCompilation">0</span>
+          </button>
+        </div>
+
+        <div class="nav-section">
+          <div class="nav-label-row">
+            <span class="nav-label">智慧分類</span>
+            <button class="tiny-link-btn" id="addCategoryBtn" title="新增自訂分類">＋ 分類</button>
+          </div>
+          <div id="categoryNavList" class="nav-list"></div>
+        </div>
+
+        <div class="nav-section">
+          <div class="nav-label">國家與城市</div>
+          <div id="locationNavList" class="nav-list"></div>
+        </div>
+
+        <div class="nav-section">
+          <div class="nav-label-row">
+            <span class="nav-label">自訂行程資料夾</span>
+            <button class="tiny-link-btn" id="addCollectionBtn" title="建立行程資料夾">＋ 行程</button>
+          </div>
+          <div id="collectionNavList" class="nav-list"></div>
+        </div>
+      </div>
+
+      <div class="sidebar-footer">
+        <div class="sync-pill" id="syncStatusPill" title="點擊管理儲存同步空間">
+          <span class="sync-dot" id="syncDot"></span>
+          <span id="syncStatusLabel">Google Drive（未連線）</span>
+        </div>
+        <button class="icon-btn" id="openSettingsBtn" title="設定（同步空間與 AI Key）">⚙️</button>
+      </div>
+    </aside>
+
+    <!-- 主內容區 -->
+    <main class="main-area">
+      <header class="topbar">
+        <div class="topbar-left">
+          <button class="icon-btn mobile-only" id="openSidebarBtn" title="開啟選單">☰</button>
+          <div class="search-box">
+            <span class="search-icon">🔍</span>
+            <input
+              type="search"
+              id="searchInput"
+              placeholder="搜尋店名（含原文）、伴手禮、城市、必點、付款方式、限定季節..."
+              autocomplete="off"
+            />
+          </div>
+        </div>
+
+        <div class="topbar-actions">
+          <div class="segmented" role="tablist" aria-label="檢視模式">
+            <button class="seg-btn active" data-view="grid" title="視覺圖卡瀑布流">圖卡牆</button>
+            <button class="seg-btn" data-view="list" title="詳情列表檢視">列表</button>
+            <button class="seg-btn" data-view="map" title="互動地圖與導航">地圖</button>
+          </div>
+          <button class="btn-soft" id="dedupNowBtn" title="掃描整個收藏庫，自動合併並刪除重複店家／美食／商品">
+            🧹 去重
+          </button>
+          <button class="btn-soft" id="syncNowBtn" title="與目前選擇的雲端空間同步">
+            ☁️ 同步
+          </button>
+          <button class="icon-btn" id="themeToggleBtn" title="切換深色／淺色模式">🌙</button>
+        </div>
+      </header>
+
+      <div class="filter-banner" id="activeFilterBanner">
+        <div class="filter-title-wrap">
+          <h1 id="currentViewTitle">全部收藏</h1>
+          <span class="muted-text" id="currentViewMeta">0 筆防失效封存卡片</span>
+        </div>
+        <div class="quick-chips" id="quickCityChips"></div>
+      </div>
+
+      <!-- 圖卡瀑布流 / 列表容器 -->
+      <section id="itemsContainer" class="cards-masonry" aria-live="polite"></section>
+
+      <!-- 互動地圖容器 -->
+      <section id="mapSection" class="map-section hidden">
+        <div class="map-toolbar">
+          <span class="muted-text" id="mapCountText">顯示具備座標的地點</span>
+          <div class="map-legend">
+            <span><i class="dot food"></i> 美食餐廳</span>
+            <span><i class="dot spot"></i> 旅遊景點</span>
+            <span><i class="dot souvenir"></i> 伴手禮購物</span>
+          </div>
+        </div>
+        <div id="mapCanvas" class="map-canvas"></div>
+        <div id="mapOfflineCards" class="map-side-list"></div>
+      </section>
+    </main>
+  </div>
+
+  <!-- 彈窗：新增收藏 -->
+  <div class="modal-backdrop hidden" id="ingestModal">
+    <div class="modal-dialog modal-lg">
+      <div class="modal-header">
+        <div>
+          <h2>新增防失效收藏</h2>
+          <p class="muted-text">貼上社群／YouTube／網頁連結，或直接拖曳商品與店家截圖（照片原樣封存不強制改字翻譯），偵測重複會自動合併只留一份。</p>
+        </div>
+        <button class="icon-btn" data-close-modal="ingestModal">✕</button>
+      </div>
+      <form id="ingestForm" class="modal-body">
+        <div class="field-group">
+          <div style="display:flex;justify-content:space-between;align-items:center;gap:8px;">
+            <label for="ingestUrl">來源網址（IG / Threads / TikTok / YouTube / 一般網頁，可選）</label>
+            <button type="button" class="tiny-link-btn" id="pasteUrlBtn">📋 貼上剪貼簿</button>
+          </div>
+          <input type="url" id="ingestUrl" placeholder="https://www.instagram.com/reel/... 或 https://youtu.be/..." />
+        </div>
+
+        <div class="field-group">
+          <label for="ingestText">貼文內文、影片重點或手動筆記（遇到 IG 登入牆時貼上最穩！）</label>
+          <textarea
+            id="ingestText"
+            rows="5"
+            placeholder="例如：貼上貼文說明、店名原文、菜單、價格、付款方式（只收現金／刷卡）、季節限定期間，或貼上多點合輯（1. ... 2. ...）自動拆出子清單"
+          ></textarea>
+        </div>
+
+        <div class="field-group">
+          <label>封存照片／截圖（多選上傳；完整保留原圖供當地核對招牌與包裝）</label>
+          <div class="dropzone" id="ingestDropzone">
+            <input type="file" id="ingestFiles" accept="image/*" multiple hidden />
+            <div>📷 點擊選擇或拖曳多張手機截圖／商品照到此處</div>
+            <div class="muted-text small">圖片會自動壓縮封存於你的雲端空間，原網址或外部圖床失效也不破圖</div>
+          </div>
+          <div id="ingestPreviewGrid" class="preview-strip"></div>
+        </div>
+
+        <div class="two-col">
+          <div class="field-group">
+            <label for="ingestCollection">加入行程資料夾（可選）</label>
+            <select id="ingestCollection">
+              <option value="">不指定（僅依 AI 自動分類）</option>
+            </select>
+          </div>
+          <div class="field-group">
+            <label>免費地理查證</label>
+            <label class="checkbox-row">
+              <input type="checkbox" id="ingestGeocode" checked />
+              <span>自動以 OpenStreetMap 免費補齊缺漏地址與地圖座標</span>
+            </label>
+          </div>
+        </div>
+
+        <div class="modal-footer">
+          <button type="button" class="btn-soft" data-close-modal="ingestModal">取消</button>
+          <button type="submit" class="btn-primary" id="ingestSubmitBtn">✨ AI 自動分類並封存</button>
+        </div>
+      </form>
+    </div>
+  </div>
+
+  <!-- 彈窗：詳情檢視 / 編輯 / 補件 / 拆單 -->
+  <div class="modal-backdrop hidden" id="detailModal">
+    <div class="modal-dialog modal-xl" id="detailModalContent"></div>
+  </div>
+
+  <!-- 彈窗：設定（儲存空間切換 + 多供應商 AI Key） -->
+  <div class="modal-backdrop hidden" id="settingsModal">
+    <div class="modal-dialog modal-lg">
+      <div class="modal-header">
+        <div>
+          <h2>系統設定</h2>
+          <p class="muted-text">所有 API Key 與帳密皆僅存於本機瀏覽器，絕不會上傳至雲端硬碟或後端伺服器。</p>
+        </div>
+        <button class="icon-btn" data-close-modal="settingsModal">✕</button>
+      </div>
+      <div class="modal-body settings-body">
+        <!-- 區塊 1：儲存與同步空間 -->
+        <section class="settings-card">
+          <h3>☁️ 跨裝置儲存同步空間</h3>
+          <div class="field-group">
+            <label for="storageProviderSelect">選擇同步空間（預設 Google Drive，可自由切換其他雲端空間）</label>
+            <select id="storageProviderSelect">
+              <option value="google_drive">Google Drive（預設・跨 iOS／Mac／Windows 免費同步）</option>
+              <option value="icloud">Apple iCloud（CloudKit JS・與 iPhone 原生同步）</option>
+              <option value="webdav">WebDAV 自選空間（Synology／QNAP NAS、Nextcloud、pCloud、Koofr）</option>
+              <option value="dropbox">Dropbox（自填 Access Token）</option>
+              <option value="onedrive">Microsoft OneDrive（自填 Access Token）</option>
+              <option value="custom_rest">自訂 REST 儲存端點（自架物件儲存或個人 API）</option>
+              <option value="local">僅存本機瀏覽器（離線模式，支援 JSON 匯出／匯入）</option>
+            </select>
+          </div>
+          <div id="storageProviderFields"></div>
+          <div class="settings-actions-row">
+            <button type="button" class="btn-primary" id="connectSyncBtn">🔗 測試並立即同步</button>
+            <button type="button" class="btn-soft" id="exportJsonBtn">⬇️ 匯出完整 JSON 備份</button>
+            <label class="btn-soft file-btn">
+              ⬆️ 匯入備份檔
+              <input type="file" id="importJsonInput" accept="application/json" hidden />
+            </label>
+          </div>
+        </section>
+
+        <!-- 區塊 2：AI 引擎與 API Key -->
+        <section class="settings-card">
+          <h3>🤖 AI 分類與詳盡介紹引擎</h3>
+          <p class="muted-text small">
+            免 API Key 可立即免費運作（iPhone 端自動呼叫 Apple Foundation Models＋Vision OCR；電腦端以免費規則結構化＋OpenStreetMap 查證）。
+            若想啟用高精準長影片解析與看圖辨識，可選填任一家 API Key：
+          </p>
+          <div class="field-group">
+            <label for="aiProviderSelect">選擇 AI 供應商</label>
+            <select id="aiProviderSelect">
+              <option value="free">免費模式（免 API Key・iPhone 本機 AI / 電腦免費規則）</option>
+              <option value="gemini">Google Gemini（AI Studio 免信用卡免費額度）</option>
+              <option value="openai">OpenAI / ChatGPT（GPT-4o / GPT-4o-mini）</option>
+              <option value="claude">Anthropic Claude（Claude 3.5 / 4）</option>
+              <option value="custom">自訂 OpenAI 相容端點（Ollama / OpenRouter / Groq / DeepSeek）</option>
+            </select>
+          </div>
+          <div id="aiProviderFields"></div>
+        </section>
+
+        <!-- 區塊 3：解析服務、瀏覽器快速分享書籤與資料管理 -->
+        <section class="settings-card">
+          <h3>🔧 瀏覽器一鍵收藏、解析服務與資料管理</h3>
+          <div class="info-tile">
+            <div class="info-tile-label">🔖 電腦端一鍵從各網站分享到「旅藏」</div>
+            <div class="muted-text small" style="margin-bottom:8px;">
+              將下方按鈕拖曳到瀏覽器的「書籤列」；以後逛部落格、YouTube、IG 時點一下書籤，就會自動帶網址與反白文字開啟收藏視窗（或在旅藏頁面任意處按 Ctrl+V / Cmd+V 也能直接貼上網址與截圖）。
+            </div>
+            <a id="bookmarkletLink" class="btn-soft" style="text-decoration:none;display:inline-flex;" href="#">📌 收到旅藏（拖曳至書籤列）</a>
+          </div>
+          <div class="field-group">
+            <label for="backendUrlInput">無狀態解析服務位址（預設同源空值即可，部署於他處時填 https://...）</label>
+            <input type="text" id="backendUrlInput" placeholder="留空表示連線目前網站的 /api" />
+          </div>
+          <div class="settings-actions-row">
+            <button type="button" class="btn-soft" id="restoreDemoBtn">🌱 載入旅遊示範卡片</button>
+            <button type="button" class="btn-danger-soft" id="clearAllBtn">🗑️ 清空本機所有卡片</button>
+          </div>
+        </section>
+      </div>
+      <div class="modal-footer">
+        <button type="button" class="btn-soft" data-close-modal="settingsModal">關閉</button>
+        <button type="button" class="btn-primary" id="saveSettingsBtn">💾 儲存設定</button>
+      </div>
+    </div>
+  </div>
+
+  <!-- Toast 通知容器 -->
+  <div id="toastStack" class="toast-stack" aria-live="polite"></div>
+
+  <script src="https://unpkg.com/leaflet@1.9.4/dist/leaflet.js" crossorigin=""></script>
+  <script src="https://accounts.google.com/gsi/client" async defer></script>
+  <script type="module" src="/js/app.js"></script>
+</body>
+</html>

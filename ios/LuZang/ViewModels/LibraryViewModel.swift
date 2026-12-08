@@ -1,0 +1,327 @@
+import Foundation
+import SwiftUI
+
+@MainActor
+final class LibraryViewModel: ObservableObject {
+    @Published var items: [SavedItem] = []
+    @Published var collections: [TripCollection] = []
+    @Published var categories: [String] = AppConstants.defaultCategories
+    @Published var settings: AppSettings = AppSettings()
+
+    @Published var selectedCategory: String? = nil
+    @Published var selectedCity: String? = nil
+    @Published var selectedCollectionId: String? = nil
+    @Published var searchQuery: String = ""
+    @Published var viewAsList: Bool = false
+    @Published var isProcessing: Bool = false
+    @Published var toastMessage: String? = nil
+
+    private let aiService = AIOrganizerService()
+    private let syncService = CloudSyncService()
+
+    private var localLibraryURL: URL {
+        let doc = FileManager.default.urls(for: .documentDirectory, in: .userDomainMask)[0]
+        return doc.appendingPathComponent("luzang_library.json")
+    }
+
+    private var localSettingsURL: URL {
+        let doc = FileManager.default.urls(for: .documentDirectory, in: .userDomainMask)[0]
+        return doc.appendingPathComponent("luzang_settings.json")
+    }
+
+    init() {
+        loadFromDisk()
+    }
+
+    var filteredItems: [SavedItem] {
+        let q = searchQuery.trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
+        return items.filter { item in
+            if item.deleted { return false }
+            if let cat = selectedCategory, item.category != cat { return false }
+            if let city = selectedCity, item.city != city { return false }
+            if let colId = selectedCollectionId, !item.collectionIds.contains(colId) { return false }
+            if !q.isEmpty {
+                let text = [
+                    item.title, item.originalName ?? "", item.category,
+                    item.country ?? "", item.city ?? "", item.area ?? "",
+                    item.detailedGuide,
+                    item.placeInfo?.address ?? "",
+                    item.placeInfo?.paymentMethods ?? "",
+                    item.placeInfo?.seasonalNote ?? "",
+                    item.souvenirInfo?.whereToBuy ?? "",
+                    item.souvenirInfo?.paymentMethods ?? "",
+                    item.souvenirInfo?.seasonalNote ?? ""
+                ].joined(separator: " ").lowercased()
+                if !text.contains(q) { return false }
+            }
+            return true
+        }
+    }
+
+    var availableCities: [String] {
+        Array(Set(items.compactMap { $0.city })).sorted()
+    }
+
+    func showToast(_ msg: String) {
+        toastMessage = msg
+        Task {
+            try? await Task.sleep(nanoseconds: 3_200_000_000)
+            if toastMessage == msg { toastMessage = nil }
+        }
+    }
+
+    func loadFromDisk() {
+        if let sData = try? Data(contentsOf: localSettingsURL),
+           let s = try? JSONDecoder().decode(AppSettings.self, from: sData) {
+            settings = s
+        }
+        if let data = try? Data(contentsOf: localLibraryURL),
+           let bundle = try? JSONDecoder().decode(LibraryBundle.self, from: data) {
+            items = bundle.items
+            collections = bundle.collections
+            categories = bundle.categories.isEmpty ? AppConstants.defaultCategories : bundle.categories
+        } else {
+            collections = [TripCollection(id: "col-tokyo-2027", name: "2027 東京美食伴手禮行", icon: "🗼")]
+            items = Self.starterDemoItems()
+            saveToDisk()
+        }
+    }
+
+    func saveToDisk() {
+        let bundle = LibraryBundle(
+            schemaVersion: 1,
+            updatedAt: ISO8601DateFormatter().string(from: Date()),
+            items: items,
+            collections: collections,
+            categories: categories
+        )
+        if let data = try? JSONEncoder().encode(bundle) {
+            try? data.write(to: localLibraryURL, options: [.atomic])
+        }
+        if let sData = try? JSONEncoder().encode(settings) {
+            try? sData.write(to: localSettingsURL, options: [.atomic])
+        }
+    }
+
+    /// 接收來自 IG / Threads / TikTok / YouTube / Safari / 相簿的 Share Extension 佇列
+    func ingestPendingSharesFromExtension() async {
+        guard let container = FileManager.default.containerURL(forSecurityApplicationGroupIdentifier: AppConstants.appGroupId) else {
+            return
+        }
+        let inboxDir = container.appendingPathComponent(AppConstants.pendingSharesFolder, isDirectory: true)
+        guard let files = try? FileManager.default.contentsOfDirectory(at: inboxDir, includingPropertiesForKeys: nil) else {
+            return
+        }
+        let jsonFiles = files.filter { $0.pathExtension == "json" }
+        guard !jsonFiles.isEmpty else { return }
+
+        isProcessing = true
+        defer { isProcessing = false }
+
+        var importedCount = 0
+        var mergedCount = 0
+        for file in jsonFiles {
+            guard let data = try? Data(contentsOf: file),
+                  let payload = try? JSONDecoder().decode(PendingSharePayload.self, from: data) else {
+                continue
+            }
+            var imgDatas: [Data] = []
+            for imgName in payload.imageFileNames {
+                let imgURL = inboxDir.appendingPathComponent(imgName)
+                if let imgData = try? Data(contentsOf: imgURL) {
+                    imgDatas.append(imgData)
+                }
+                try? FileManager.default.removeItem(at: imgURL)
+            }
+            try? FileManager.default.removeItem(at: file)
+
+            let organized = await aiService.organize(
+                url: payload.url,
+                pastedText: payload.text,
+                imagesData: imgDatas,
+                collectionIds: [],
+                settings: settings
+            )
+            let dedup = DeduplicationService.insertOrDeduplicate(existing: items, incoming: organized)
+            items = dedup.items
+            if dedup.wasDuplicate { mergedCount += 1 } else { importedCount += 1 }
+        }
+        saveToDisk()
+        if importedCount > 0 || mergedCount > 0 {
+            showToast("已自動整理分享項目：新增 \(importedCount) 筆、自動合併去重 \(mergedCount) 筆！")
+        }
+    }
+
+    func addNewItem(url: String?, text: String?, imagesData: [Data], collectionIds: [String]) async {
+        isProcessing = true
+        defer { isProcessing = false }
+
+        let organized = await aiService.organize(
+            url: url,
+            pastedText: text,
+            imagesData: imagesData,
+            collectionIds: collectionIds,
+            settings: settings
+        )
+        let dedup = DeduplicationService.insertOrDeduplicate(existing: items, incoming: organized)
+        items = dedup.items
+        saveToDisk()
+
+        if dedup.wasDuplicate {
+            showToast("偵測重複收藏「\(dedup.keptItem.title)」（\(dedup.reason ?? "重複")），已自動合併只留一份！")
+        } else {
+            showToast("已自動分類至「\(organized.category)」並完成防失效封存！")
+        }
+    }
+
+    func supplement(item: SavedItem, additionalText: String?, additionalImages: [Data]) async {
+        isProcessing = true
+        defer { isProcessing = false }
+
+        let mergedText = [item.rawArchiveText, additionalText].compactMap { $0 }.filter { !$0.isEmpty }.joined(separator: "\n\n")
+        var rebuilt = await aiService.organize(
+            url: item.sourceUrl,
+            pastedText: mergedText,
+            imagesData: additionalImages,
+            collectionIds: item.collectionIds,
+            settings: settings
+        )
+        rebuilt.id = item.id
+        rebuilt.createdAt = item.createdAt
+        rebuilt.archivedImages = Array((item.archivedImages + rebuilt.archivedImages).prefix(8))
+        rebuilt.completeness = "complete"
+        rebuilt.supplementReason = nil
+
+        if let idx = items.firstIndex(where: { $0.id == item.id }) {
+            items[idx] = rebuilt
+        }
+        let dedup = DeduplicationService.deduplicateLibrary(items)
+        items = dedup.items
+        saveToDisk()
+        showToast(dedup.removedCount > 0 ? "補件完成，並自動合併重複收藏！" : "補件成功！防失效詳盡介紹已更新。")
+    }
+
+    func promoteSubItem(parentId: String, subItemId: String) async {
+        guard let pIdx = items.firstIndex(where: { $0.id == parentId }),
+              let sIdx = items[pIdx].subItems.firstIndex(where: { $0.id == subItemId }) else { return }
+        let parent = items[pIdx]
+        let sub = parent.subItems[sIdx]
+
+        let standalone = SavedItem(
+            title: sub.title,
+            originalName: sub.originalName,
+            category: sub.category,
+            country: parent.country,
+            city: parent.city,
+            collectionIds: parent.collectionIds,
+            tags: [parent.country, parent.city, sub.category, "自合輯獨立"].compactMap { $0 },
+            detailedGuide: "### \(sub.title)\n\(sub.summary)\n\n> 拆自合輯：《\(parent.title)》",
+            highlights: sub.highlights,
+            placeInfo: PlaceInfo(
+                address: sub.location,
+                latitude: sub.latitude,
+                longitude: sub.longitude,
+                priceRange: sub.price,
+                paymentMethods: sub.paymentMethods,
+                seasonalNote: sub.seasonalNote
+            ),
+            souvenirInfo: sub.category == "伴手禮購物"
+                ? SouvenirInfo(brand: sub.originalName, whereToBuy: sub.location, priceAndTaxFree: sub.price, paymentMethods: sub.paymentMethods, seasonalNote: sub.seasonalNote)
+                : nil,
+            sourceUrl: parent.sourceUrl,
+            sourcePlatform: parent.sourcePlatform,
+            rawArchiveText: "拆自合輯：\(parent.title)\n\(sub.title)\n\(sub.summary)",
+            archivedImages: Array(parent.archivedImages.prefix(1)),
+            parentItemId: parent.id
+        )
+        let enriched = await aiService.enrichWithMapKit(standalone)
+        let dedup = DeduplicationService.insertOrDeduplicate(existing: items, incoming: enriched)
+        items = dedup.items
+        if let refreshedIdx = items.firstIndex(where: { $0.id == parentId }),
+           let refreshedSubIdx = items[refreshedIdx].subItems.firstIndex(where: { $0.id == subItemId }) {
+            items[refreshedIdx].subItems[refreshedSubIdx].promotedItemId = dedup.keptItem.id
+        }
+        saveToDisk()
+        showToast(dedup.wasDuplicate ? "已收藏過相同項目，自動合併只留一份！" : "已將「\(sub.title)」獨立成專屬卡片！")
+    }
+
+    func updateItem(_ updated: SavedItem) {
+        if let idx = items.firstIndex(where: { $0.id == updated.id }) {
+            var copy = updated
+            copy.updatedAt = ISO8601DateFormatter().string(from: Date())
+            items[idx] = copy
+            saveToDisk()
+        }
+    }
+
+    func deleteItem(id: String) {
+        items.removeAll { $0.id == id }
+        saveToDisk()
+        showToast("已刪除卡片")
+    }
+
+    func deduplicateNow() {
+        let res = DeduplicationService.deduplicateLibrary(items)
+        items = res.items
+        saveToDisk()
+        if res.removedCount == 0 {
+            showToast("收藏庫很乾淨，沒有發現重複項目！")
+        } else {
+            showToast("自動去重完成：合併並刪除 \(res.removedCount) 筆重複項目，僅留一份！")
+        }
+    }
+
+    func syncWithCloud() async {
+        isProcessing = true
+        defer { isProcessing = false }
+        let localBundle = LibraryBundle(
+            schemaVersion: 1,
+            updatedAt: ISO8601DateFormatter().string(from: Date()),
+            items: items,
+            collections: collections,
+            categories: categories
+        )
+        do {
+            let result = try await syncService.sync(localBundle: localBundle, settings: settings)
+            items = result.bundle.items
+            collections = result.bundle.collections
+            categories = result.bundle.categories
+            saveToDisk()
+            let extra = result.dedupRemovedCount > 0 ? "（自動去重 \(result.dedupRemovedCount) 筆）" : ""
+            showToast("\(result.message)\(extra)")
+        } catch {
+            showToast(error.localizedDescription)
+        }
+    }
+
+    private static func starterDemoItems() -> [SavedItem] {
+        [
+            SavedItem(
+                id: "demo-kagari-ginza",
+                title: "銀座 篝 本店｜米其林推薦濃郁雞白湯拉麵",
+                originalName: "銀座 篝 本店 (Ginza Kagari)",
+                category: "美食餐廳",
+                country: "日本",
+                city: "東京",
+                area: "銀座",
+                collectionIds: ["col-tokyo-2027"],
+                tags: ["日本", "東京", "拉麵"],
+                detailedGuide: "位於東京銀座巷弄內的超人氣雞白湯拉麵名店，湯頭滑順濃郁如法式濃湯，推薦開門前 30 分鐘排隊。",
+                highlights: ["招牌 鶏白湯 Soba", "秋冬限定黑松露版本"],
+                warnings: ["尖峰時間需排隊 45 分鐘以上"],
+                placeInfo: PlaceInfo(
+                    address: "東京都中央区銀座6-4-12 1F",
+                    nearestStation: "銀座站 C2 出口步行 4 分鐘",
+                    latitude: 35.6713,
+                    longitude: 139.7615,
+                    openingHours: "11:00–21:30",
+                    priceRange: "¥1,300–¥2,200",
+                    paymentMethods: "信用卡、Suica／交通 IC 卡",
+                    seasonalNote: "秋冬松露雞白湯期間限定",
+                    mustOrder: ["鶏白湯 Soba", "松露雞白湯 Soba"]
+                ),
+                sourcePlatform: "instagram"
+            )
+        ]
+    }
+}

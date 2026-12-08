@@ -1,0 +1,10 @@
+{
+  "name": "旅藏",
+  "short_name": "旅藏",
+  "description": "繁體中文防失效旅遊、美食與伴手禮智慧收藏 App，支援自動去重與多雲端硬碟同步。",
+  "start_url": "/",
+  "display": "standalone",
+  "background_color": "#FAF8F5",
+  "theme_color": "#D96B43",
+  "lang": "zh-Hant"
+}

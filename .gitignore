@@ -1,0 +1,37 @@
+# Environment & Secrets (NEVER commit API keys or OAuth secrets)
+.env
+.env.local
+.env.*.local
+*.secret.json
+GoogleService-Info.plist
+client_secret*.json
+
+# Python
+__pycache__/
+*.py[cod]
+*$py.class
+.venv/
+venv/
+.pytest_cache/
+.mypy_cache/
+.ruff_cache/
+
+# Node / Frontend (if added later)
+node_modules/
+dist/
+.vite/
+
+# macOS / Xcode / Swift
+.DS_Store
+*.xcuserstate
+xcuserdata/
+DerivedData/
+.build/
+.swiftpm/
+*.xcodeproj/project.xcworkspace/xcuserdata/
+*.xcworkspace/xcuserdata/
+ios/LuZang.xcodeproj/
+
+# Local runtime temp / logs
+*.log
+.tmp/

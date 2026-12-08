@@ -1,0 +1,589 @@
+import Foundation
+import MapKit
+import UIKit
+import Vision
+
+#if canImport(FoundationModels)
+import FoundationModels
+#endif
+
+/// iOS 混合免費 AI 整理服務：
+/// 1) 預設免 API Key：使用 iPhone 本機 Apple Vision OCR + Apple Foundation Models（iOS 26+，舊機自動降級規則整理）+ Apple MapKit 免費查地址座標
+/// 2) 若於設定選填 Gemini / ChatGPT / Claude / 自訂相容端點 API Key，則自動升級高精度多模態長文整理
+/// 3) 商品與店家照片 100% 保留原圖，不強制硬翻商品或店家原名，避免語意失真
+actor AIOrganizerService {
+    private let systemPrompt = """
+    你是「旅藏（LuZang）」的專業防失效整理助手。
+    規則：
+    1. 介面與攻略說明使用台灣繁體中文，但照片內的日文／韓文／英文品牌、店名、商品名與菜單品項請保留原文於 originalName 或 title，不強制硬翻成容易失真的中文。
+    2. detailedGuide 必須寫清楚、分段完整，確保原網址永久失效後依然可獨立閱讀出發使用。
+    3. 嚴禁捏造地址、營業時間、價位、付款方式或限定季節；來源沒提一律填 null。
+    4. 請務必擷取付款方式（paymentMethods：現金／刷卡／電子支付）與適合季節／限定期間（seasonalNote）。
+    5. 若內容介紹 2 個以上不同的店家／美食／伴手禮，拆解填入 subItems 陣列並去除重複項。
+    6. 只輸出合法 JSON 物件，欄位對齊 title, originalName, category, country, city, area, tags, detailedGuide, highlights, warnings, placeInfo, souvenirInfo, subItems。
+    """
+
+    func organize(
+        url: String?,
+        pastedText: String?,
+        imagesData: [Data],
+        collectionIds: [String],
+        settings: AppSettings
+    ) async -> SavedItem {
+        // 1. 先將上傳截圖／照片原樣壓縮封存（不改圖、不強制翻譯照片內文）
+        var archivedImages: [ArchivedImage] = []
+        for (idx, raw) in imagesData.prefix(6).enumerated() {
+            let compressed = compressJPEG(raw)
+            let b64 = compressed.base64EncodedString()
+            archivedImages.append(
+                ArchivedImage(
+                    fileName: "ios_\(UUID().uuidString.prefix(8))_\(idx).jpg",
+                    mimeType: "image/jpeg",
+                    dataUrl: "data:image/jpeg;base64,\(b64)",
+                    caption: "原始封存照片／截圖（保留原貌）"
+                )
+            )
+        }
+
+        // 2. 若有設定無狀態解析後端，優先交給後端（可自動抓 YouTube 字幕與網頁正文）
+        let backend = settings.backendParserUrl.trimmingCharacters(in: .whitespacesAndNewlines)
+        if !backend.isEmpty,
+           let relayItem = await tryStatelessBackend(
+                backendBase: backend,
+                url: url,
+                pastedText: pastedText,
+                archivedImages: archivedImages,
+                collectionIds: collectionIds,
+                settings: settings
+           ) {
+            return await enrichWithMapKit(relayItem)
+        }
+
+        // 3. 本機直接讀取截圖 OCR（繁中／日文／英文／韓文原字保留）+ 抓取公開網頁摘要
+        let ocrText = await runVisionOCR(imagesData: imagesData)
+        let webMeta = await fetchLightweightWebMetadata(url: url)
+        let platform = detectPlatform(url: url, hasImages: !imagesData.isEmpty)
+
+        var evidenceParts: [String] = []
+        if let title = webMeta.title, !title.isEmpty { evidenceParts.append("【來源標題】\(title)") }
+        if let desc = webMeta.description, !desc.isEmpty { evidenceParts.append("【網頁摘要】\(desc)") }
+        if let pasted = pastedText?.trimmingCharacters(in: .whitespacesAndNewlines), !pasted.isEmpty {
+            evidenceParts.append("【貼上內文】\n\(pasted)")
+        }
+        if !ocrText.isEmpty {
+            evidenceParts.append("【本機 Vision OCR 原文辨識（保留原字）】\n\(ocrText)")
+        }
+        let combined = evidenceParts.joined(separator: "\n\n")
+
+        // 4. 依據使用者選擇的 AI 引擎進行分類與詳盡整理
+        let apiKey = KeychainHelper.load(key: "ai_api_key_\(settings.aiProvider.rawValue)")
+        var item: SavedItem?
+
+        if settings.aiProvider != .onDeviceFree && (!apiKey.isEmpty || settings.aiProvider == .custom) {
+            item = await runCloudBYOK(
+                provider: settings.aiProvider,
+                apiKey: apiKey,
+                model: settings.aiModel,
+                customBaseUrl: settings.customAIBaseUrl,
+                url: url,
+                platform: platform,
+                combinedText: combined,
+                archivedImages: archivedImages,
+                collectionIds: collectionIds
+            )
+        }
+
+        if item == nil {
+            item = await runAppleOnDeviceOrFallback(
+                url: url,
+                platform: platform,
+                webTitle: webMeta.title,
+                scrapeIncomplete: webMeta.incomplete && combined.count < 30,
+                combinedText: combined,
+                archivedImages: archivedImages,
+                collectionIds: collectionIds
+            )
+        }
+
+        // 5. 免費使用 Apple MapKit (MKLocalSearch) 查證補齊地址與地圖座標（並標註 verified_supplement）
+        return await enrichWithMapKit(item!)
+    }
+
+    // MARK: - Apple Vision 本機離線 OCR（完全免費，支援中／日／英／韓）
+
+    func runVisionOCR(imagesData: [Data]) async -> String {
+        guard !imagesData.isEmpty else { return "" }
+        var texts: [String] = []
+        for data in imagesData.prefix(4) {
+            guard let cgImage = UIImage(data: data)?.cgImage else { continue }
+            let recognized = await withCheckedContinuation { (cont: CheckedContinuation<String, Never>) in
+                let req = VNRecognizeTextRequest { request, _ in
+                    let lines = (request.results as? [VNRecognizedTextObservation])?
+                        .compactMap { $0.topCandidates(1).first?.string } ?? []
+                    cont.resume(returning: lines.joined(separator: "\n"))
+                }
+                req.recognitionLevel = .accurate
+                req.recognitionLanguages = ["zh-Hant", "ja-JP", "en-US", "ko-KR"]
+                req.usesLanguageCorrection = true
+                let handler = VNImageRequestHandler(cgImage: cgImage, options: [:])
+                try? handler.perform([req])
+            }
+            if !recognized.isEmpty { texts.append(recognized) }
+        }
+        return texts.joined(separator: "\n---\n")
+    }
+
+    // MARK: - Apple Foundation Models (iOS 26+) 本機免費 LLM + 舊版系統降級
+
+    private func runAppleOnDeviceOrFallback(
+        url: String?,
+        platform: String,
+        webTitle: String?,
+        scrapeIncomplete: Bool,
+        combinedText: String,
+        archivedImages: [ArchivedImage],
+        collectionIds: [String]
+    ) async -> SavedItem {
+        #if canImport(FoundationModels)
+        if #available(iOS 26.0, *) {
+            if case .available = SystemLanguageModel.default.availability {
+                // 為避免超出 iPhone 本機模型 4K–8K token 視窗，將過長素材安全截斷／分塊
+                let clipped = String(combinedText.prefix(3200))
+                let prompt = """
+                來源網址：\(url ?? "無")
+                請整理以下素材為 JSON（繁體中文詳盡介紹，商品與店名保留原文不硬翻，含付款方式與限定季節）：
+                \(clipped)
+                """
+                do {
+                    let session = LanguageModelSession(instructions: systemPrompt)
+                    let response = try await session.respond(to: prompt)
+                    if let parsed = decodeLLMItem(
+                        rawText: response.content,
+                        url: url,
+                        platform: platform,
+                        rawArchive: combinedText,
+                        images: archivedImages,
+                        collectionIds: collectionIds,
+                        providerLabel: "apple-on-device-foundation-models"
+                    ) {
+                        return parsed
+                    }
+                } catch {
+                    // 超過 Context Window 或模型忙碌時安全降級至本機規則引擎
+                }
+            }
+        }
+        #endif
+
+        return buildLocalRuleItem(
+            url: url,
+            platform: platform,
+            webTitle: webTitle,
+            scrapeIncomplete: scrapeIncomplete,
+            combinedText: combinedText,
+            archivedImages: archivedImages,
+            collectionIds: collectionIds
+        )
+    }
+
+    // MARK: - BYOK 雲端供應商（Gemini / ChatGPT / Claude / 自訂相容端點）
+
+    private func runCloudBYOK(
+        provider: AIProviderKind,
+        apiKey: String,
+        model: String,
+        customBaseUrl: String,
+        url: String?,
+        platform: String,
+        combinedText: String,
+        archivedImages: [ArchivedImage],
+        collectionIds: [String]
+    ) async -> SavedItem? {
+        let userPrompt = "來源平台：\(platform)\n來源網址：\(url ?? "無")\n\n\(combinedText)"
+
+        do {
+            let rawReply: String
+            switch provider {
+            case .gemini:
+                let m = model.isEmpty ? "gemini-3.6-flash" : model
+                guard let endpoint = URL(string: "https://generativelanguage.googleapis.com/v1beta/models/\(m):generateContent") else { return nil }
+                var req = URLRequest(url: endpoint)
+                req.httpMethod = "POST"
+                req.setValue("application/json", forHTTPHeaderField: "Content-Type")
+                req.setValue(apiKey, forHTTPHeaderField: "x-goog-api-key")
+                var parts: [[String: Any]] = [["text": userPrompt]]
+                for img in archivedImages.prefix(3) {
+                    if let du = img.dataUrl, let comma = du.firstIndex(of: ",") {
+                        let b64 = String(du[du.index(after: comma)...])
+                        parts.append(["inlineData": ["mimeType": img.mimeType, "data": b64]])
+                    }
+                }
+                // 遵循 Gemini 3.6+ 規範，不帶入棄用 sampling 參數
+                let body: [String: Any] = [
+                    "systemInstruction": ["parts": [["text": systemPrompt]]],
+                    "contents": [["role": "user", "parts": parts]],
+                    "generationConfig": ["responseMimeType": "application/json"]
+                ]
+                req.httpBody = try JSONSerialization.data(withJSONObject: body)
+                let (data, _) = try await URLSession.shared.data(for: req)
+                let json = try JSONSerialization.jsonObject(with: data) as? [String: Any]
+                let cands = json?["candidates"] as? [[String: Any]]
+                let content = cands?.first?["content"] as? [String: Any]
+                let respParts = content?["parts"] as? [[String: Any]]
+                rawReply = respParts?.first?["text"] as? String ?? ""
+
+            case .openai, .custom:
+                let base = (provider == .custom && !customBaseUrl.isEmpty ? customBaseUrl : "https://api.openai.com/v1")
+                    .trimmingCharacters(in: CharacterSet(charactersIn: "/"))
+                let m = model.isEmpty ? "gpt-4o-mini" : model
+                guard let endpoint = URL(string: "\(base)/chat/completions") else { return nil }
+                var req = URLRequest(url: endpoint)
+                req.httpMethod = "POST"
+                req.setValue("application/json", forHTTPHeaderField: "Content-Type")
+                if !apiKey.isEmpty { req.setValue("Bearer \(apiKey)", forHTTPHeaderField: "Authorization") }
+                var userBlocks: [[String: Any]] = [["type": "text", "text": userPrompt]]
+                for img in archivedImages.prefix(3) {
+                    if let du = img.dataUrl {
+                        userBlocks.append(["type": "image_url", "image_url": ["url": du]])
+                    }
+                }
+                let body: [String: Any] = [
+                    "model": m,
+                    "messages": [
+                        ["role": "system", "content": systemPrompt],
+                        ["role": "user", "content": userBlocks]
+                    ],
+                    "response_format": ["type": "json_object"]
+                ]
+                req.httpBody = try JSONSerialization.data(withJSONObject: body)
+                let (data, _) = try await URLSession.shared.data(for: req)
+                let json = try JSONSerialization.jsonObject(with: data) as? [String: Any]
+                let choices = json?["choices"] as? [[String: Any]]
+                let msg = choices?.first?["message"] as? [String: Any]
+                rawReply = msg?["content"] as? String ?? ""
+
+            case .claude:
+                let m = model.isEmpty ? "claude-3-5-haiku-latest" : model
+                guard let endpoint = URL(string: "https://api.anthropic.com/v1/messages") else { return nil }
+                var req = URLRequest(url: endpoint)
+                req.httpMethod = "POST"
+                req.setValue("application/json", forHTTPHeaderField: "Content-Type")
+                req.setValue(apiKey, forHTTPHeaderField: "x-api-key")
+                req.setValue("2023-06-01", forHTTPHeaderField: "anthropic-version")
+                var blocks: [[String: Any]] = []
+                for img in archivedImages.prefix(3) {
+                    if let du = img.dataUrl, let comma = du.firstIndex(of: ",") {
+                        let b64 = String(du[du.index(after: comma)...])
+                        blocks.append([
+                            "type": "image",
+                            "source": ["type": "base64", "media_type": img.mimeType, "data": b64]
+                        ])
+                    }
+                }
+                blocks.append(["type": "text", "text": userPrompt])
+                let body: [String: Any] = [
+                    "model": m,
+                    "max_tokens": 4096,
+                    "system": systemPrompt,
+                    "messages": [["role": "user", "content": blocks]]
+                ]
+                req.httpBody = try JSONSerialization.data(withJSONObject: body)
+                let (data, _) = try await URLSession.shared.data(for: req)
+                let json = try JSONSerialization.jsonObject(with: data) as? [String: Any]
+                let content = json?["content"] as? [[String: Any]]
+                rawReply = content?.compactMap { $0["text"] as? String }.joined(separator: "\n") ?? ""
+
+            case .onDeviceFree:
+                return nil
+            }
+
+            return decodeLLMItem(
+                rawText: rawReply,
+                url: url,
+                platform: platform,
+                rawArchive: combinedText,
+                images: archivedImages,
+                collectionIds: collectionIds,
+                providerLabel: "\(provider.rawValue):\(model.isEmpty ? "default" : model)"
+            )
+        } catch {
+            return nil
+        }
+    }
+
+    // MARK: - Apple MapKit 免費查證地址與經緯度
+
+    func enrichWithMapKit(_ item: SavedItem) async -> SavedItem {
+        guard ["美食餐廳", "旅遊景點", "伴手禮購物"].contains(item.category) else { return item }
+        if item.placeInfo?.latitude != nil && item.placeInfo?.longitude != nil { return item }
+
+        let target = item.placeInfo?.address ?? item.souvenirInfo?.whereToBuy ?? item.originalName ?? item.title
+        let query = [target, item.city, item.country].compactMap { $0 }.joined(separator: " ")
+        guard !query.trimmingCharacters(in: .whitespaces).isEmpty else { return item }
+
+        let request = MKLocalSearch.Request()
+        request.naturalLanguageQuery = query
+        let search = MKLocalSearch(request: request)
+        guard let response = try? await search.start(), let first = response.mapItems.first else {
+            return item
+        }
+
+        var updated = item
+        var place = updated.placeInfo ?? PlaceInfo()
+        let coord = first.placemark.coordinate
+        place.latitude = coord.latitude
+        place.longitude = coord.longitude
+        updated.fieldProvenance["coordinates"] = "verified_supplement"
+
+        if place.address == nil || place.address?.isEmpty == true {
+            let parts = [
+                first.placemark.administrativeArea,
+                first.placemark.locality,
+                first.placemark.thoroughfare,
+                first.placemark.subThoroughfare
+            ].compactMap { $0 }
+            if !parts.isEmpty {
+                place.address = parts.joined(separator: " ")
+                updated.fieldProvenance["address"] = "verified_supplement"
+            }
+        }
+        updated.placeInfo = place
+        return updated
+    }
+
+    // MARK: - Helpers
+
+    private func tryStatelessBackend(
+        backendBase: String,
+        url: String?,
+        pastedText: String?,
+        archivedImages: [ArchivedImage],
+        collectionIds: [String],
+        settings: AppSettings
+    ) async -> SavedItem? {
+        guard let endpoint = URL(string: "\(backendBase.trimmingCharacters(in: CharacterSet(charactersIn: "/")))/api/ingest") else {
+            return nil
+        }
+        var req = URLRequest(url: endpoint)
+        req.httpMethod = "POST"
+        req.timeoutInterval = 30
+        req.setValue("application/json", forHTTPHeaderField: "Content-Type")
+
+        let apiKey = KeychainHelper.load(key: "ai_api_key_\(settings.aiProvider.rawValue)")
+        let imgPayload: [[String: String]] = archivedImages.compactMap { img in
+            guard let du = img.dataUrl else { return nil }
+            return ["fileName": img.fileName, "mimeType": img.mimeType, "dataUrl": du]
+        }
+        let body: [String: Any] = [
+            "url": url as Any,
+            "pastedText": pastedText as Any,
+            "images": imgPayload,
+            "collectionIds": collectionIds,
+            "enableGeocode": true,
+            "aiConfig": [
+                "provider": settings.aiProvider.rawValue,
+                "apiKey": apiKey.isEmpty ? NSNull() : apiKey,
+                "model": settings.aiModel.isEmpty ? NSNull() : settings.aiModel,
+                "baseUrl": settings.customAIBaseUrl.isEmpty ? NSNull() : settings.customAIBaseUrl
+            ]
+        ]
+        guard let encoded = try? JSONSerialization.data(withJSONObject: body) else { return nil }
+        req.httpBody = encoded
+
+        guard let (data, resp) = try? await URLSession.shared.data(for: req),
+              (resp as? HTTPURLResponse)?.statusCode == 200 else {
+            return nil
+        }
+        struct Wrapper: Decodable { let item: SavedItem }
+        return try? JSONDecoder().decode(Wrapper.self, from: data).item
+    }
+
+    private func fetchLightweightWebMetadata(url: String?) async -> (title: String?, description: String?, incomplete: Bool) {
+        guard let raw = url, let parsed = URL(string: raw) else { return (nil, nil, false) }
+        var req = URLRequest(url: parsed)
+        req.timeoutInterval = 8
+        req.setValue("Mozilla/5.0 (iPhone; CPU iPhone OS 18_0 like Mac OS X) AppleWebKit/605.1.15", forHTTPHeaderField: "User-Agent")
+        guard let (data, resp) = try? await URLSession.shared.data(for: req),
+              (resp as? HTTPURLResponse)?.statusCode == 200,
+              let html = String(data: data, encoding: .utf8) else {
+            return (nil, nil, true)
+        }
+        let title = firstRegexMatch(in: html, pattern: #"<meta[^>]+property=["']og:title["'][^>]+content=["']([^"']+)["']"#)
+            ?? firstRegexMatch(in: html, pattern: #"<title>([^<]+)</title>"#)
+        let desc = firstRegexMatch(in: html, pattern: #"<meta[^>]+property=["']og:description["'][^>]+content=["']([^"']+)["']"#)
+        let host = parsed.host?.lowercased() ?? ""
+        let isRestricted = ["instagram.com", "threads.net", "tiktok.com", "facebook.com"].contains { host.contains($0) }
+        return (title, desc, isRestricted && (desc?.count ?? 0) < 80)
+    }
+
+    private func buildLocalRuleItem(
+        url: String?,
+        platform: String,
+        webTitle: String?,
+        scrapeIncomplete: Bool,
+        combinedText: String,
+        archivedImages: [ArchivedImage],
+        collectionIds: [String]
+    ) -> SavedItem {
+        let lower = combinedText.lowercased()
+        let category: String
+        if ["伴手禮", "名產", "餅乾", "必買", "退稅", "機場", "souvenir"].contains(where: { lower.contains($0) }) {
+            category = "伴手禮購物"
+        } else if ["拉麵", "燒肉", "壽司", "美食", "餐廳", "咖啡", "甜點", "必吃", "營業時間"].contains(where: { lower.contains($0) }) {
+            category = "美食餐廳"
+        } else if ["景點", "神社", "行程", "飯店", "門票", "賞櫻", "賞楓"].contains(where: { lower.contains($0) }) {
+            category = "旅遊景點"
+        } else if ["食譜", "食材", "做法"].contains(where: { lower.contains($0) }) {
+            category = "食譜料理"
+        } else {
+            category = "影音文章"
+        }
+
+        let cityPairs: [(String, String)] = [
+            ("東京", "日本"), ("銀座", "日本"), ("京都", "日本"), ("大阪", "日本"),
+            ("北海道", "日本"), ("沖繩", "日本"), ("福岡", "日本"),
+            ("首爾", "韓國"), ("釜山", "韓國"), ("台北", "台灣"), ("台南", "台灣"), ("曼谷", "泰國")
+        ]
+        var detectedCity: String?
+        var detectedCountry: String?
+        for (city, country) in cityPairs where combinedText.contains(city) {
+            detectedCity = city == "銀座" ? "東京" : city
+            detectedCountry = country
+            break
+        }
+
+        let firstLine = combinedText.split(separator: "\n").map(String.init).first(where: { !$0.hasPrefix("【") && !$0.isEmpty })
+        let title = webTitle ?? firstLine.map { String($0.prefix(60)) } ?? (archivedImages.isEmpty ? (url ?? "未命名收藏") : "照片／截圖收藏")
+
+        let payment = firstRegexMatch(in: combinedText, pattern: #"(?:付款方式|支付方式)[：:]\s*([^\n]+)"#)
+            ?? firstRegexMatch(in: combinedText, pattern: #"(只收現金|僅收現金|可刷卡[^\n，。]*|支援\s*(?:刷卡|Suica|Apple Pay)[^\n，。]*)"#)
+        let seasonal = firstRegexMatch(in: combinedText, pattern: #"(?:適合季節|限定期間|季節限定|期間限定)[：:]\s*([^\n]+)"#)
+            ?? firstRegexMatch(in: combinedText, pattern: #"((?:春|夏|秋|冬|櫻花|楓葉|草莓|期間|季節)限定[^\n，。]*)"#)
+        let address = firstRegexMatch(in: combinedText, pattern: #"(?:地址|住所|地點)[：:]\s*([^\n]+)"#)
+        let hours = firstRegexMatch(in: combinedText, pattern: #"(?:營業時間|開放時間)[：:]\s*([^\n]+)"#)
+        let price = firstRegexMatch(in: combinedText, pattern: #"(?:價位|售價|價格|門票)[：:]\s*([^\n]+)"#)
+
+        let guide = combinedText.isEmpty
+            ? "### 內容待補充\n此連結受反爬蟲或登入牆限制，建議點擊「補傳截圖或貼文文字」補齊詳細防失效介紹。"
+            : "### 完整內容整理與防失效紀錄\n\(combinedText)"
+
+        let placeInfo = PlaceInfo(
+            address: address,
+            openingHours: hours,
+            priceRange: price,
+            paymentMethods: payment,
+            seasonalNote: seasonal
+        )
+        let souvenirInfo = category == "伴手禮購物"
+            ? SouvenirInfo(whereToBuy: address, priceAndTaxFree: price, paymentMethods: payment, seasonalNote: seasonal)
+            : nil
+
+        return SavedItem(
+            title: title,
+            originalName: nil,
+            category: category,
+            country: detectedCountry,
+            city: detectedCity,
+            collectionIds: collectionIds,
+            tags: [detectedCountry, detectedCity, category].compactMap { $0 },
+            completeness: scrapeIncomplete ? "needs_supplement" : "complete",
+            supplementReason: scrapeIncomplete ? "原社群連結受登入牆限制，建議補傳截圖或貼文內文以補齊完整介紹。" : nil,
+            detailedGuide: guide,
+            placeInfo: placeInfo,
+            souvenirInfo: souvenirInfo,
+            sourceUrl: url,
+            sourcePlatform: platform,
+            rawArchiveText: combinedText.isEmpty ? nil : combinedText,
+            archivedImages: archivedImages,
+            aiProviderUsed: "ios-on-device-free"
+        )
+    }
+
+    private func decodeLLMItem(
+        rawText: String,
+        url: String?,
+        platform: String,
+        rawArchive: String,
+        images: [ArchivedImage],
+        collectionIds: [String],
+        providerLabel: String
+    ) -> SavedItem? {
+        var clean = rawText.trimmingCharacters(in: .whitespacesAndNewlines)
+        if clean.hasPrefix("```") {
+            clean = clean.replacingOccurrences(of: #"^```(?:json)?\s*"#, with: "", options: .regularExpression)
+            clean = clean.replacingOccurrences(of: #"\s*```$"#, with: "", options: .regularExpression)
+        }
+        guard let start = clean.firstIndex(of: "{"), let end = clean.lastIndex(of: "}"), start < end else { return nil }
+        let slice = String(clean[start...end])
+        guard let data = slice.data(using: .utf8),
+              let dict = try? JSONSerialization.jsonObject(with: data) as? [String: Any] else { return nil }
+
+        let decoder = JSONDecoder()
+        func decodeField<T: Decodable>(_ key: String, as type: T.Type) -> T? {
+            guard let sub = dict[key], JSONSerialization.isValidJSONObject(sub),
+                  let d = try? JSONSerialization.data(withJSONObject: sub) else { return nil }
+            return try? decoder.decode(T.self, from: d)
+        }
+
+        let subItems = DeduplicationService.deduplicateSubItems(decodeField("subItems", as: [SubItem].self) ?? [])
+
+        return SavedItem(
+            title: (dict["title"] as? String) ?? "未命名收藏",
+            originalName: dict["originalName"] as? String,
+            category: (dict["category"] as? String) ?? "其他",
+            subCategory: dict["subCategory"] as? String,
+            country: dict["country"] as? String,
+            city: dict["city"] as? String,
+            area: dict["area"] as? String,
+            collectionIds: collectionIds,
+            tags: (dict["tags"] as? [String]) ?? [],
+            completeness: "complete",
+            detailedGuide: (dict["detailedGuide"] as? String) ?? rawArchive,
+            highlights: (dict["highlights"] as? [String]) ?? [],
+            warnings: (dict["warnings"] as? [String]) ?? [],
+            placeInfo: decodeField("placeInfo", as: PlaceInfo.self),
+            souvenirInfo: decodeField("souvenirInfo", as: SouvenirInfo.self),
+            recipeOrGuideInfo: decodeField("recipeOrGuideInfo", as: RecipeOrGuideInfo.self),
+            subItems: subItems,
+            sourceUrl: url,
+            sourcePlatform: platform,
+            rawArchiveText: rawArchive.isEmpty ? nil : rawArchive,
+            archivedImages: images,
+            aiProviderUsed: providerLabel
+        )
+    }
+
+    private func detectPlatform(url: String?, hasImages: Bool) -> String {
+        guard let host = url.flatMap({ URL(string: $0)?.host?.lowercased() }) else {
+            return hasImages ? "screenshot" : "manual"
+        }
+        if host.contains("youtube.com") || host.contains("youtu.be") { return "youtube" }
+        if host.contains("instagram.com") { return "instagram" }
+        if host.contains("threads.net") || host.contains("threads.com") { return "threads" }
+        if host.contains("tiktok.com") { return "tiktok" }
+        if host.contains("facebook.com") || host.contains("fb.watch") { return "facebook" }
+        if host.contains("x.com") || host.contains("twitter.com") { return "x" }
+        return "web"
+    }
+
+    private func compressJPEG(_ raw: Data) -> Data {
+        guard let img = UIImage(data: raw) else { return raw }
+        let maxW: CGFloat = 1280
+        if img.size.width <= maxW {
+            return img.jpegData(compressionQuality: 0.82) ?? raw
+        }
+        let scale = maxW / img.size.width
+        let newSize = CGSize(width: maxW, height: img.size.height * scale)
+        let renderer = UIGraphicsImageRenderer(size: newSize)
+        let resized = renderer.image { _ in img.draw(in: CGRect(origin: .zero, size: newSize)) }
+        return resized.jpegData(compressionQuality: 0.82) ?? raw
+    }
+
+    private func firstRegexMatch(in text: String, pattern: String) -> String? {
+        guard let regex = try? NSRegularExpression(pattern: pattern, options: [.caseInsensitive]) else { return nil }
+        let range = NSRange(text.startIndex..., in: text)
+        guard let match = regex.firstMatch(in: text, range: range), match.numberOfRanges > 1,
+              let r = Range(match.range(at: 1), in: text) else { return nil }
+        return String(text[r]).trimmingCharacters(in: .whitespacesAndNewlines)
+    }
+}

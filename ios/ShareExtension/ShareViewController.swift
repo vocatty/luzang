@@ -4,7 +4,9 @@ import UniformTypeIdentifiers
 /// 原生 iOS Share Extension：從 IG、Threads、TikTok、YouTube、Safari 或相簿點「分享」即可一鍵收入「旅藏」
 final class ShareViewController: UIViewController {
     private let appGroupId = "group.com.luzang.shared"
+    private let pasteboardType = "com.luzang.pending-share"
     private let statusLabel = UILabel()
+    private let spinner = UIActivityIndicatorView(style: .medium)
 
     override func viewDidLoad() {
         super.viewDidLoad()
@@ -20,7 +22,11 @@ final class ShareViewController: UIViewController {
         card.translatesAutoresizingMaskIntoConstraints = false
         view.addSubview(card)
 
-        statusLabel.text = "正在收入旅藏並封存原始素材..."
+        spinner.startAnimating()
+        spinner.translatesAutoresizingMaskIntoConstraints = false
+        card.addSubview(spinner)
+
+        statusLabel.text = "正在轉存至旅藏..."
         statusLabel.font = .systemFont(ofSize: 16, weight: .semibold)
         statusLabel.textAlignment = .center
         statusLabel.numberOfLines = 0
@@ -32,8 +38,10 @@ final class ShareViewController: UIViewController {
             card.centerYAnchor.constraint(equalTo: view.centerYAnchor),
             card.leadingAnchor.constraint(greaterThanOrEqualTo: view.leadingAnchor, constant: 28),
             card.trailingAnchor.constraint(lessThanOrEqualTo: view.trailingAnchor, constant: -28),
-            statusLabel.topAnchor.constraint(equalTo: card.topAnchor, constant: 24),
-            statusLabel.bottomAnchor.constraint(equalTo: card.bottomAnchor, constant: -24),
+            spinner.topAnchor.constraint(equalTo: card.topAnchor, constant: 20),
+            spinner.centerXAnchor.constraint(equalTo: card.centerXAnchor),
+            statusLabel.topAnchor.constraint(equalTo: spinner.bottomAnchor, constant: 12),
+            statusLabel.bottomAnchor.constraint(equalTo: card.bottomAnchor, constant: -22),
             statusLabel.leadingAnchor.constraint(equalTo: card.leadingAnchor, constant: 24),
             statusLabel.trailingAnchor.constraint(equalTo: card.trailingAnchor, constant: -24)
         ])
@@ -65,9 +73,17 @@ final class ShareViewController: UIViewController {
                     group.enter()
                     provider.loadItem(forTypeIdentifier: UTType.url.identifier, options: nil) { obj, _ in
                         defer { group.leave() }
+                        var resolved: String?
                         if let url = obj as? URL {
+                            resolved = url.absoluteString
+                        } else if let str = obj as? String {
+                            resolved = str.trimmingCharacters(in: .whitespacesAndNewlines)
+                        } else if let data = obj as? Data, let str = String(data: data, encoding: .utf8) {
+                            resolved = str.trimmingCharacters(in: .whitespacesAndNewlines)
+                        }
+                        if let resolved, !resolved.isEmpty {
                             lock.lock()
-                            capturedURL = capturedURL ?? url.absoluteString
+                            capturedURL = capturedURL ?? resolved
                             lock.unlock()
                         }
                     }
@@ -136,31 +152,22 @@ final class ShareViewController: UIViewController {
     }
 
     private func openMainAppFallback(url: String?, text: String) {
-        var comps = URLComponents()
-        comps.scheme = "luzang"
-        comps.host = "share"
-        var items: [URLQueryItem] = []
-        if let url, !url.isEmpty { items.append(URLQueryItem(name: "url", value: url)) }
-        if !text.isEmpty { items.append(URLQueryItem(name: "text", value: String(text.prefix(1500)))) }
-        comps.queryItems = items
-
-        guard let deepLink = comps.url else {
-            finish(with: "無法建立分享連結，請改由旅藏內頁貼上。")
-            return
+        let payload: [String: Any] = [
+            "id": UUID().uuidString,
+            "url": url as Any,
+            "text": text,
+            "imageFileNames": [] as [String],
+            "createdAt": ISO8601DateFormatter().string(from: Date())
+        ]
+        if let data = try? JSONSerialization.data(withJSONObject: payload) {
+            UIPasteboard.general.setData(data, forPasteboardType: pasteboardType)
         }
-        var responder: UIResponder? = self
-        while let r = responder {
-            if let app = r as? UIApplication {
-                app.open(deepLink, options: [:], completionHandler: nil)
-                finish(with: "✅ 已透過快速通道傳送至旅藏！")
-                return
-            }
-            responder = r.next
-        }
-        finish(with: "⚠️ 免費自簽憑證未啟用 App Group，請改用旅藏內頁「＋」貼上連結。")
+        finish(with: "✅ 已成功轉存至旅藏！\n切換回旅藏 App 後將自動在背景 AI 分類。")
     }
 
     private func finish(with message: String) {
+        spinner.stopAnimating()
+        spinner.isHidden = true
         statusLabel.text = message
         DispatchQueue.main.asyncAfter(deadline: .now() + 1.2) {
             self.extensionContext?.completeRequest(returningItems: nil, completionHandler: nil)

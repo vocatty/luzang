@@ -112,9 +112,30 @@ struct SettingsView: View {
                     }
 
                     if vm.settings.aiProvider == .onDeviceFree {
-                        Text("完全免費免 API Key！使用 iPhone 內建 Apple Vision OCR＋Apple Foundation Models（iOS 26+，舊機自動降級規則整理）＋免費 MapKit 查地址與座標。")
-                            .font(.caption)
-                            .foregroundStyle(.secondary)
+                        let status = AIOrganizerService.appleIntelligenceStatus()
+                        if status.available {
+                            Label("Apple 本機智慧整理已就緒（免 API Key）", systemImage: "checkmark.seal.fill")
+                                .font(.caption)
+                                .foregroundStyle(.green)
+                        } else {
+                            VStack(alignment: .leading, spacing: 6) {
+                                Text("⚠️ \(status.message)")
+                                    .font(.caption.weight(.semibold))
+                                    .foregroundStyle(.orange)
+                                Text("建議可至 Google AI Studio 免費申請 Gemini API Key（免綁信用卡），貼上後即可大幅提升社群貼文與多圖分類準確度。")
+                                    .font(.caption)
+                                    .foregroundStyle(.secondary)
+                                HStack(spacing: 10) {
+                                    Link("前往免費申請 Gemini Key", destination: URL(string: "https://aistudio.google.com/apikey")!)
+                                        .font(.caption.weight(.bold))
+                                    Button("改用 Gemini 填 Key") {
+                                        vm.settings.aiProvider = .gemini
+                                    }
+                                    .font(.caption.weight(.bold))
+                                }
+                            }
+                            .padding(.vertical, 4)
+                        }
                     } else {
                         SecureField("API Key（僅存於 iOS Keychain）", text: $aiApiKey)
                         TextField("模型名稱（留空使用預設型號）", text: $vm.settings.aiModel)
@@ -144,6 +165,27 @@ struct SettingsView: View {
                     Text("萬用檔案同步（免 Client ID・支援任意雲端硬碟）")
                 } footer: {
                     Text("只要 iPhone 已安裝 Google Drive、OneDrive、Dropbox、MEGA、pCloud 或 Box App，即可透過系統「檔案」直接對齊合併 library.json。")
+                }
+
+                // 區塊 5：旅藏（Collist）新手使用教學
+                Section {
+                    DisclosureGroup("📖 如何從 IG / FB / Threads / 截圖一鍵收藏") {
+                        Text("1. 在 IG、FB、Threads、TikTok、Safari 或相簿點「分享」→ 滑到最右邊「更多」置頂「收到旅藏」。\n2. 點擊「收到旅藏」顯示轉存成功後即可繼續滑；切回旅藏會在背景佇列自動分類並顯示進度條。\n3. 若原貼文地址寫在發帖人留言區，可複製該留言或截圖補件，系統會優先擷取發帖人提供的地址與說明。")
+                            .font(.caption)
+                            .foregroundStyle(.secondary)
+                    }
+                    DisclosureGroup("🗺️ 如何使用離我最近、國家城市篩選與排行程") {
+                        Text("1. 新收藏會自動歸入「美食／景點／伴手禮」與對應國家城市，不會混入自訂行程。\n2. 允許定位後，首頁上方會顯示距離最近的 3 筆收藏與一鍵導航。\n3. 切換到底部「行程規劃」分頁，即可建立行程天數（Day 1 / Day 2...）並從收藏庫挑選卡片排入每日路線。")
+                            .font(.caption)
+                            .foregroundStyle(.secondary)
+                    }
+                    DisclosureGroup("☁️ 如何與電腦 Web 版同步（Google Drive / 檔案 App）") {
+                        Text("1. 預設資料自動儲存在手機本機；若需跨裝置同步，可在上方選擇「Google Drive」或使用「萬用檔案同步」匯出／匯入 library.json。\n2. 電腦開啟旅藏 Web 版並連線同一個雲端空間，即可雙端自動合併去重。")
+                            .font(.caption)
+                            .foregroundStyle(.secondary)
+                    }
+                } header: {
+                    Text("使用教學（Collist 旅藏指南）")
                 }
 
                 // 區塊 4：選填無狀態解析後端與一鍵去重

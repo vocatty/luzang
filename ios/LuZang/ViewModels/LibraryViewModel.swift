@@ -277,35 +277,38 @@ final class LibraryViewModel: ObservableObject {
         }
     }
 
-    /// 接收來自 IG / Threads / TikTok / YouTube / Safari / 相簿的 Share Extension 佇列
+    /// 接收來自 IG / Threads / TikTok / YouTube / Safari / 相簿的 Share Extension 佇列（含無 App Group 剪貼簿備援）
     func ingestPendingSharesFromExtension() async {
-        guard let container = FileManager.default.containerURL(forSecurityApplicationGroupIdentifier: AppConstants.appGroupId) else {
-            return
-        }
-        let inboxDir = container.appendingPathComponent(AppConstants.pendingSharesFolder, isDirectory: true)
-        guard let files = try? FileManager.default.contentsOfDirectory(at: inboxDir, includingPropertiesForKeys: nil) else {
-            return
-        }
-        let jsonFiles = files.filter { $0.pathExtension == "json" }
-        guard !jsonFiles.isEmpty else { return }
-
         var tasks: [PendingIngestTask] = []
-        for file in jsonFiles {
-            guard let data = try? Data(contentsOf: file),
-                  let payload = try? JSONDecoder().decode(PendingSharePayload.self, from: data) else {
-                continue
-            }
-            var imgDatas: [Data] = []
-            for imgName in payload.imageFileNames {
-                let imgURL = inboxDir.appendingPathComponent(imgName)
-                if let imgData = try? Data(contentsOf: imgURL) {
-                    imgDatas.append(imgData)
-                }
-                try? FileManager.default.removeItem(at: imgURL)
-            }
-            try? FileManager.default.removeItem(at: file)
-            tasks.append(PendingIngestTask(url: payload.url, text: payload.text, imagesData: imgDatas, collectionIds: []))
+
+        if let pbData = UIPasteboard.general.data(forPasteboardType: "com.luzang.pending-share"),
+           let payload = try? JSONDecoder().decode(PendingSharePayload.self, from: pbData) {
+            UIPasteboard.general.setItems([], options: [:])
+            tasks.append(PendingIngestTask(url: payload.url, text: payload.text, imagesData: [], collectionIds: []))
         }
+
+        if let container = FileManager.default.containerURL(forSecurityApplicationGroupIdentifier: AppConstants.appGroupId) {
+            let inboxDir = container.appendingPathComponent(AppConstants.pendingSharesFolder, isDirectory: true)
+            if let files = try? FileManager.default.contentsOfDirectory(at: inboxDir, includingPropertiesForKeys: nil) {
+                for file in files where file.pathExtension == "json" {
+                    guard let data = try? Data(contentsOf: file),
+                          let payload = try? JSONDecoder().decode(PendingSharePayload.self, from: data) else {
+                        continue
+                    }
+                    var imgDatas: [Data] = []
+                    for imgName in payload.imageFileNames {
+                        let imgURL = inboxDir.appendingPathComponent(imgName)
+                        if let imgData = try? Data(contentsOf: imgURL) {
+                            imgDatas.append(imgData)
+                        }
+                        try? FileManager.default.removeItem(at: imgURL)
+                    }
+                    try? FileManager.default.removeItem(at: file)
+                    tasks.append(PendingIngestTask(url: payload.url, text: payload.text, imagesData: imgDatas, collectionIds: []))
+                }
+            }
+        }
+        guard !tasks.isEmpty else { return }
         enqueueTasks(tasks, sourceLabel: "分享內容")
     }
 
@@ -342,14 +345,13 @@ final class LibraryViewModel: ObservableObject {
 
             while !pendingQueue.isEmpty {
                 let task = pendingQueue.removeFirst()
-                let organizedRaw = await aiService.organize(
+                let organized = await aiService.organize(
                     url: task.url,
                     pastedText: task.text,
                     imagesData: task.imagesData,
                     collectionIds: task.collectionIds,
                     settings: settings
                 )
-                let organized = autoAssignCountryCollection(for: organizedRaw)
                 ensureCategoryRegistered(organized.category)
                 let dedup = DeduplicationService.insertOrDeduplicate(existing: items, incoming: organized)
                 items = dedup.items

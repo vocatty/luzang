@@ -83,13 +83,18 @@ actor AIOrganizerService {
         }
 
         var evidenceParts: [String] = []
+        if let author = webMeta.author, !author.isEmpty {
+            evidenceParts.append("【發帖人 ID】\(author)")
+        }
         if let title = webMeta.title, !title.isEmpty { evidenceParts.append("【來源標題】\(title)") }
         if let desc = webMeta.description, !desc.isEmpty { evidenceParts.append("【網頁摘要】\(desc)") }
         if let pasted = pastedText?.trimmingCharacters(in: .whitespacesAndNewlines), !pasted.isEmpty {
-            evidenceParts.append("【貼上內文】\n\(pasted)")
+            let prioritized = prioritizeAuthorLines(in: pasted, author: webMeta.author)
+            evidenceParts.append("【貼上內文／留言】\n\(prioritized)")
         }
         if !ocrText.isEmpty {
-            evidenceParts.append("【本機 Vision OCR 多語原文辨識（保留原字）】\n\(ocrText)")
+            let prioritizedOcr = prioritizeAuthorLines(in: ocrText, author: webMeta.author)
+            evidenceParts.append("【圖片 OCR 原文辨識】\n\(prioritizedOcr)")
         }
         let combined = evidenceParts.joined(separator: "\n\n")
 
@@ -164,6 +169,22 @@ actor AIOrganizerService {
             if !recognized.isEmpty { texts.append(recognized) }
         }
         return texts.joined(separator: "\n---\n")
+    }
+
+    nonisolated static func appleIntelligenceStatus() -> (available: Bool, message: String) {
+        #if canImport(FoundationModels)
+        if #available(iOS 26.0, *) {
+            switch SystemLanguageModel.default.availability {
+            case .available:
+                return (true, "Apple 本機智慧整理（Apple Intelligence）已就緒")
+            case .unavailable(let reason):
+                return (false, "Apple Intelligence 目前未啟用（\(reason)）")
+            @unknown default:
+                return (false, "Apple Intelligence 目前無法使用")
+            }
+        }
+        #endif
+        return (false, "此裝置／系統版本尚未啟用 Apple Intelligence，將使用本機規則整理")
     }
 
     // MARK: - Apple Foundation Models (iOS 26+) 本機免費 LLM + 舊版系統降級
@@ -435,15 +456,15 @@ actor AIOrganizerService {
         return try? JSONDecoder().decode(Wrapper.self, from: data).item
     }
 
-    private func fetchLightweightWebMetadata(url: String?) async -> (title: String?, description: String?, imageUrl: String?, incomplete: Bool) {
-        guard let raw = url, let parsed = URL(string: raw) else { return (nil, nil, nil, false) }
+    private func fetchLightweightWebMetadata(url: String?) async -> (title: String?, description: String?, imageUrl: String?, author: String?, incomplete: Bool) {
+        guard let raw = url, let parsed = URL(string: raw) else { return (nil, nil, nil, nil, false) }
         var req = URLRequest(url: parsed)
         req.timeoutInterval = 8
         req.setValue("Mozilla/5.0 (iPhone; CPU iPhone OS 18_0 like Mac OS X) AppleWebKit/605.1.15", forHTTPHeaderField: "User-Agent")
         guard let (data, resp) = try? await URLSession.shared.data(for: req),
               (resp as? HTTPURLResponse)?.statusCode == 200,
               let html = String(data: data, encoding: .utf8) ?? String(data: data, encoding: .unicode) else {
-            return (nil, nil, nil, true)
+            return (nil, nil, nil, extractAuthorFromURL(parsed), true)
         }
         let rawTitle = extractMetaContent(in: html, property: "og:title")
             ?? firstRegexMatch(in: html, pattern: #"<title[^>]*>([^<]+)</title>"#)
@@ -454,6 +475,7 @@ actor AIOrganizerService {
         let title = rawTitle.map { decodeHTMLEntities($0) }
         var desc = rawDesc.map { decodeHTMLEntities($0) }
         let imageUrl = rawImage.map { decodeHTMLEntities($0) }
+        let author = extractAuthorFromURL(parsed) ?? extractAuthorFromTitle(title)
 
         let host = parsed.host?.lowercased() ?? ""
         let isRestricted = ["instagram.com", "threads.net", "threads.com", "tiktok.com", "facebook.com", "fb.watch", "x.com", "twitter.com", "xiaohongshu.com", "xhslink.com"].contains { host.contains($0) }
@@ -463,7 +485,48 @@ actor AIOrganizerService {
                 desc = [desc, bodyExcerpt].compactMap { $0 }.joined(separator: "\n")
             }
         }
-        return (title, desc, imageUrl, isRestricted && (desc?.count ?? 0) < 80)
+        return (title, desc, imageUrl, author, isRestricted && (desc?.count ?? 0) < 80)
+    }
+
+    private func extractAuthorFromURL(_ url: URL) -> String? {
+        let path = url.path
+        if let m = firstRegexMatch(in: path, pattern: #"/@([A-Za-z0-9._-]+)"#) {
+            return "@\(m)"
+        }
+        return nil
+    }
+
+    private func extractAuthorFromTitle(_ title: String?) -> String? {
+        guard let title else { return nil }
+        if let handle = firstRegexMatch(in: title, pattern: #"(@[A-Za-z0-9._-]+)"#) {
+            return handle
+        }
+        if let name = firstRegexMatch(in: title, pattern: #"^([^:：\n]{2,30})\s*(?:在\s*Instagram|on\s*Instagram|在\s*Facebook|on\s*Facebook)"#) {
+            return name.trimmingCharacters(in: .whitespaces)
+        }
+        return nil
+    }
+
+    private func prioritizeAuthorLines(in text: String, author: String?) -> String {
+        guard let author, !author.isEmpty else { return text }
+        let cleanHandle = author.trimmingCharacters(in: CharacterSet(charactersIn: "@"))
+        let lines = text.components(separatedBy: .newlines)
+        var authorLines: [String] = []
+        var otherLines: [String] = []
+        for (idx, line) in lines.enumerated() {
+            if line.localizedCaseInsensitiveContains(cleanHandle) {
+                authorLines.append("【發帖人優先】\(line)")
+                if idx + 1 < lines.count {
+                    let next = lines[idx + 1].trimmingCharacters(in: .whitespaces)
+                    if !next.isEmpty && !next.localizedCaseInsensitiveContains(cleanHandle) {
+                        authorLines.append("【發帖人補充】\(next)")
+                    }
+                }
+            } else {
+                otherLines.append(line)
+            }
+        }
+        return (authorLines + otherLines).joined(separator: "\n")
     }
 
     private func extractPlainBodyExcerpt(from html: String) -> String {

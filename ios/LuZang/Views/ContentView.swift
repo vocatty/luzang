@@ -237,6 +237,29 @@ struct ContentView: View {
                         }
                     }
 
+                    // 目前生效的篩選條件提示條（含一鍵清除）
+                    if vm.hasActiveFilter {
+                        HStack(spacing: 8) {
+                            Text("篩選：\(activeFilterSummary)")
+                                .font(.caption.weight(.semibold))
+                                .foregroundStyle(.secondary)
+                                .lineLimit(1)
+                            Spacer()
+                            Button {
+                                vm.clearAllFilters()
+                            } label: {
+                                Label("清除", systemImage: "xmark.circle.fill")
+                                    .font(.caption.weight(.bold))
+                            }
+                            .buttonStyle(.bordered)
+                            .controlSize(.mini)
+                        }
+                        .padding(.horizontal, 12)
+                        .padding(.vertical, 8)
+                        .background(Color(.secondarySystemBackground), in: RoundedRectangle(cornerRadius: 12))
+                        .padding(.horizontal)
+                    }
+
                     if vm.isProcessing {
                         HStack(spacing: 10) {
                             ProgressView()
@@ -568,6 +591,19 @@ struct ContentView: View {
             .background(active ? Color.accentColor.opacity(0.14) : Color.clear, in: RoundedRectangle(cornerRadius: 10))
             .foregroundStyle(active ? Color.accentColor : .primary)
         }
+    }
+
+    private var activeFilterSummary: String {
+        var parts: [String] = []
+        if vm.onlyNeedsSupplement { parts.append("待補充") }
+        if let country = vm.selectedCountry { parts.append("\(countryFlag(country)) \(country)") }
+        if let city = vm.selectedCity { parts.append(city) }
+        if let cat = vm.selectedCategory { parts.append(cat) }
+        if let colId = vm.selectedCollectionId, let col = vm.collections.first(where: { $0.id == colId }) {
+            parts.append("\(col.icon) \(col.name)")
+        }
+        if vm.sortByDistance { parts.append("離我最近排序") }
+        return parts.joined(separator: " · ")
     }
 
     private func countryFlag(_ country: String) -> String {

@@ -76,6 +76,24 @@ final class LibraryViewModel: ObservableObject {
         }
     }
 
+    var hasActiveFilter: Bool {
+        selectedCategory != nil
+            || selectedCountry != nil
+            || selectedCity != nil
+            || selectedCollectionId != nil
+            || onlyNeedsSupplement
+            || sortByDistance
+    }
+
+    func clearAllFilters() {
+        selectedCategory = nil
+        selectedCountry = nil
+        selectedCity = nil
+        selectedCollectionId = nil
+        onlyNeedsSupplement = false
+        sortByDistance = false
+    }
+
     var availableCountries: [String] {
         let base = items.filter { item in
             if item.deleted { return false }

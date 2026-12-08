@@ -182,15 +182,24 @@ final class ShareViewController: UIViewController {
             }
         }
 
-        group.notify(queue: .main) {
-            let textJoined = capturedTexts.joined(separator: "\n")
+        var didFinalize = false
+        let finalizeShare: () -> Void = { [weak self] in
+            guard let self, !didFinalize else { return }
+            didFinalize = true
+            lock.lock()
+            let urlSnapshot = capturedURL
+            let textSnapshot = capturedTexts.joined(separator: "\n")
+            let imagesSnapshot = savedImageFiles
+            let videoSnapshot = savedVideoFile
+            lock.unlock()
+
             if let inboxDir {
                 let payload: [String: Any] = [
                     "id": UUID().uuidString,
-                    "url": capturedURL as Any,
-                    "text": textJoined,
-                    "imageFileNames": savedImageFiles,
-                    "videoFileName": savedVideoFile as Any,
+                    "url": urlSnapshot as Any,
+                    "text": textSnapshot,
+                    "imageFileNames": imagesSnapshot,
+                    "videoFileName": videoSnapshot as Any,
                     "createdAt": ISO8601DateFormatter().string(from: Date())
                 ]
                 if let jsonData = try? JSONSerialization.data(withJSONObject: payload, options: [.prettyPrinted]) {
@@ -212,8 +221,15 @@ final class ShareViewController: UIViewController {
                     self.finish(with: "✅ 已成功轉存至旅藏！（待整理 \(pendingFiles) 筆）\n可繼續瀏覽，打開旅藏後將在背景自動 AI 分類。")
                 }
             } else {
-                self.openMainAppFallback(url: capturedURL, text: textJoined)
+                self.openMainAppFallback(url: urlSnapshot, text: textSnapshot)
             }
+        }
+
+        group.notify(queue: .main) {
+            finalizeShare()
+        }
+        DispatchQueue.main.asyncAfter(deadline: .now() + 2.5) {
+            finalizeShare()
         }
     }
 
@@ -268,44 +284,36 @@ final class ShareViewController: UIViewController {
     }
 
     private func openMainApp(url: URL, completion: @escaping (Bool) -> Void) {
-        // 先嘗試官方 extensionContext?.open（部分 iOS 版本對自家 URL scheme 有效）
+        var didRespond = false
+        let completeOnce: (Bool) -> Void = { ok in
+            DispatchQueue.main.async {
+                guard !didRespond else { return }
+                didRespond = true
+                completion(ok)
+            }
+        }
         if let ctx = extensionContext {
             ctx.open(url) { success in
                 if success {
-                    DispatchQueue.main.async { completion(true) }
-                    return
+                    completeOnce(true)
+                } else {
+                    completeOnce(self.openViaResponderChain(url: url))
                 }
-                DispatchQueue.main.async {
-                    let responderOpened = self.openViaResponderChain(url: url)
-                    completion(responderOpened)
-                }
+            }
+            DispatchQueue.main.asyncAfter(deadline: .now() + 0.9) {
+                completeOnce(self.openViaResponderChain(url: url))
             }
             return
         }
-        completion(openViaResponderChain(url: url))
+        completeOnce(openViaResponderChain(url: url))
     }
 
     private func openViaResponderChain(url: URL) -> Bool {
-        let modernSelector = sel_registerName("openURL:options:completionHandler:")
         let legacySelector = sel_registerName("openURL:")
         var responder: UIResponder? = self
         while let current = responder {
-            if let app = current as? UIApplication {
-                if app.responds(to: modernSelector) {
-                    typealias OpenFunc = @convention(c) (AnyObject, Selector, NSURL, NSDictionary, ((Bool) -> Void)?) -> Void
-                    let imp = app.method(for: modernSelector)
-                    let fn = unsafeBitCast(imp, to: OpenFunc.self)
-                    fn(app, modernSelector, url as NSURL, [:] as NSDictionary, nil)
-                    return true
-                }
-            } else if current.responds(to: modernSelector) {
-                typealias OpenFunc = @convention(c) (AnyObject, Selector, NSURL, NSDictionary, ((Bool) -> Void)?) -> Void
-                let imp = current.method(for: modernSelector)
-                let fn = unsafeBitCast(imp, to: OpenFunc.self)
-                fn(current, modernSelector, url as NSURL, [:] as NSDictionary, nil)
-                return true
-            } else if current.responds(to: legacySelector) {
-                current.perform(legacySelector, with: url)
+            if current is UIApplication, current.responds(to: legacySelector) {
+                _ = current.perform(legacySelector, with: url)
                 return true
             }
             responder = current.next

@@ -19,7 +19,7 @@ actor AIOrganizerService {
     你是「旅藏（Collist）」的精簡整理助手。
     規則：
     1. 不需要輸出瀏覽次數、按讚數、評論數、資料來源平台或 AI 引擎名稱等不重要資訊。
-    2. 日／韓／英／越店名與商品名請保留原文於 originalName（不強制硬翻），介面說明用台灣繁體中文。
+    2. 日／韓／英／越／泰等非中文店名、商品名與「當地地址」請 100% 保留當地原文（不翻譯成中文），介面說明用台灣繁體中文。
     3. category 優先歸類為「美食餐廳」、「旅遊景點」、「伴手禮購物」三者之一；其他精準分類可動態建立，不要使用「影音文章」。
     4. detailedGuide「核心重點」最上方請優先列出：店名（保留原文）、聯絡方式（電話／Email／IG／LINE，有就寫）、營業時間，其餘只補 1～3 句精簡重點，詳細內容留給原文備份即可。
     5. 嚴禁捏造地址、聯絡方式、營業時間、價位、付款方式或限定季節；來源沒提一律填 null。聯絡方式可填入 placeInfo.contactInfo。
@@ -1498,9 +1498,12 @@ actor AIOrganizerService {
         let seasonal = firstRegexMatch(in: combinedText, pattern: #"(?:適合季節|限定期間|季節限定|期間限定)[：:]\s*([^\n]+)"#)
             ?? firstRegexMatch(in: combinedText, pattern: #"((?:春|夏|秋|冬|櫻花|楓葉|草莓|期間|季節|數量)限定[^\n，,。)）;；]*)"#)
         let address = firstRegexMatch(in: combinedText, pattern: #"(?:地址|住所|地點)[：:]\s*([^\n]+)"#)
+            ?? firstRegexMatch(in: combinedText, pattern: #"📍\s*([^\n]+)"#)
         let hours = firstRegexMatch(in: combinedText, pattern: #"(?:營業時間|開放時間)[：:]\s*([^\n]+)"#)
+            ?? firstRegexMatch(in: combinedText, pattern: #"⏰\s*([^\n]+)"#)
         let contact = extractContactInfo(from: combinedText, author: nil)
         let price = firstRegexMatch(in: combinedText, pattern: #"(?:價位|售價|價格|門票)[：:]\s*([^\n]+)"#)
+            ?? firstRegexMatch(in: combinedText, pattern: #"💰\s*([^\n]+)"#)
         let subItems = extractSubItems(from: combinedText, defaultCategory: category, defaultCity: detectedCity)
 
         var highlights: [String] = []
@@ -1622,8 +1625,14 @@ actor AIOrganizerService {
 
     private func extractContactInfo(from text: String, author: String?) -> String? {
         var contacts: [String] = []
-        if let explicit = firstRegexMatch(in: text, pattern: #"(?:電話|TEL|Phone|聯絡方式|聯繫|Email|Mail|LINE|IG|Instagram|官網)[：:]\s*([^\n]{3,60})"#) {
-            contacts.append(explicit)
+        if let explicit = firstRegexMatch(in: text, pattern: #"(?:^|\n)\s*(?:電話|TEL|Phone|聯絡方式|聯繫|Email|Mail|LINE|官網)[：:]\s*([^\n]{3,60})"#) {
+            let trimmed = explicit.trimmingCharacters(in: .whitespacesAndNewlines)
+            if !trimmed.hasPrefix("\"") && !trimmed.hasPrefix("「") {
+                contacts.append(trimmed)
+            }
+        }
+        if let igHandle = firstRegexMatch(in: text, pattern: #"(?:^|\n)\s*(?:IG|Instagram\s*(?:帳號|ID)?)[：:]\s*(@?[A-Za-z0-9._]{2,35})"#) {
+            contacts.append(igHandle.hasPrefix("@") ? igHandle : "@\(igHandle)")
         }
         if let email = firstRegexMatch(in: text, pattern: #"([A-Za-z0-9._%+-]+@[A-Za-z0-9.-]+\.[A-Za-z]{2,})"#),
            !contacts.contains(where: { $0.contains(email) }) {
@@ -1816,7 +1825,50 @@ actor AIOrganizerService {
     }
 
     private func extractSubItems(from text: String, defaultCategory: String, defaultCity: String?) -> [SubItem] {
-        let markerPattern = #"(?:^|[\s：:，,;；])(?<!\d)(?:(?:\d{1,2})[\.、\)\]]|[①②③④⑤⑥⑦⑧⑨⑩]|Top\s*\d+|No\.?\s*\d+)\s*"#
+        // 策略 1：支援社群常用「📍 地址 + ⏰ 營業時間 + 💰 價位」分段的清單式推薦（例如西貢 10 間美食）
+        let lines = text.components(separatedBy: .newlines).map { $0.trimmingCharacters(in: .whitespacesAndNewlines) }
+        let pinIndices = lines.indices.filter { lines[$0].hasPrefix("📍") }
+        if pinIndices.count >= 2 {
+            var pinSubItems: [SubItem] = []
+            for (posIdx, pinLineIdx) in pinIndices.prefix(15).enumerated() {
+                let rawAddr = lines[pinLineIdx].replacingOccurrences(of: "📍", with: "").trimmingCharacters(in: .whitespacesAndNewlines)
+                guard !rawAddr.isEmpty else { continue }
+
+                let searchStart = posIdx == 0 ? max(0, pinLineIdx - 8) : (pinIndices[posIdx - 1] + 1)
+                let preLines = Array(lines[searchStart..<pinLineIdx]).filter {
+                    !$0.isEmpty && !$0.hasPrefix("⏰") && !$0.hasPrefix("💰") && !$0.hasPrefix("【") && !$0.hasPrefix("#") && !isScreenshotNoiseLine($0)
+                }
+                let nextPinIdx = posIdx + 1 < pinIndices.count ? pinIndices[posIdx + 1] : lines.count
+                let postLines = Array(lines[(pinLineIdx + 1)..<min(nextPinIdx, pinLineIdx + 5)])
+                let hoursLine = postLines.first(where: { $0.hasPrefix("⏰") })?.replacingOccurrences(of: "⏰", with: "").trimmingCharacters(in: .whitespacesAndNewlines)
+                let priceLine = postLines.first(where: { $0.hasPrefix("💰") })?.replacingOccurrences(of: "💰", with: "").trimmingCharacters(in: .whitespacesAndNewlines)
+
+                let introText = preLines.joined(separator: " ")
+                let candidateName = extractStoreNameFromIntro(preLines: preLines, fallbackText: introText) ?? "推薦店家 \(posIdx + 1)"
+                let summaryParts = [
+                    hoursLine.map { "營業時間：\($0)" },
+                    priceLine.map { "價位：\($0)" },
+                    introText.isEmpty ? nil : String(introText.prefix(160))
+                ].compactMap { $0 }
+
+                pinSubItems.append(
+                    SubItem(
+                        title: candidateName,
+                        originalName: isLikelyForeignStoreName(candidateName) ? candidateName : nil,
+                        category: defaultCategory == "待分類" ? "美食餐廳" : defaultCategory,
+                        summary: summaryParts.joined(separator: " · "),
+                        location: rawAddr,
+                        price: priceLine
+                    )
+                )
+            }
+            if pinSubItems.count >= 2 {
+                return DeduplicationService.deduplicateSubItems(pinSubItems)
+            }
+        }
+
+        // 策略 2：嚴格要求「行首」的數字編號（避免把內文中的 "2,500 reviews" 或 "0 rating" 誤拆）
+        let markerPattern = #"(?:^|\n)\s*(?:(?:\d{1,2})[\.、\)\]]|[①②③④⑤⑥⑦⑧⑨⑩]|Top\s*\d+|No\.?\s*\d+)\s+"#
         guard let regex = try? NSRegularExpression(pattern: markerPattern, options: [.caseInsensitive]) else { return [] }
         let nsText = text as NSString
         let matches = regex.matches(in: text, range: NSRange(location: 0, length: nsText.length))
@@ -1829,9 +1881,9 @@ actor AIOrganizerService {
             guard endLoc > startLoc else { continue }
             let chunk = nsText.substring(with: NSRange(location: startLoc, length: endLoc - startLoc))
                 .trimmingCharacters(in: CharacterSet(charactersIn: " ：:-\r\n"))
-            let lines = chunk.split(separator: "\n").map { $0.trimmingCharacters(in: .whitespacesAndNewlines) }.filter { !$0.isEmpty }
-            guard let head = lines.first, head.count >= 2 else { continue }
-            let detail = lines.dropFirst().joined(separator: " ")
+            let chunkLines = chunk.split(separator: "\n").map { $0.trimmingCharacters(in: .whitespacesAndNewlines) }.filter { !$0.isEmpty }
+            guard let head = chunkLines.first, head.count >= 2 else { continue }
+            let detail = chunkLines.dropFirst().joined(separator: " ")
             let subText = "\(head) \(detail)"
             let pay = firstRegexMatch(in: subText, pattern: #"(只收現金|僅收現金|可刷卡[^\n，,。)）;；]*|支援\s*(?:刷卡|Suica|ICOCA|PayPay|Apple Pay)[^\n，,。)）;；]*)"#)
             let season = firstRegexMatch(in: subText, pattern: #"((?:春|夏|秋|冬|櫻花|楓葉|草莓|期間|季節|數量)限定[^\n，,。)）;；]*)"#)
@@ -1848,6 +1900,21 @@ actor AIOrganizerService {
             )
         }
         return DeduplicationService.deduplicateSubItems(subItems)
+    }
+
+    private func extractStoreNameFromIntro(preLines: [String], fallbackText: String) -> String? {
+        if let handle = firstRegexMatch(in: fallbackText, pattern: #"(@[A-Za-z0-9._]{3,35})"#) {
+            return handle
+        }
+        for line in preLines.reversed() {
+            if let shortHead = firstRegexMatch(in: line, pattern: #"^([A-ZÀ-ỹ0-9][A-Za-zÀ-ỹ0-9\s'&\.-]{2,36}?)\s+(?:is the kind of|has earned|feels like|serves|offers|餐廳|是|位於)"#) {
+                return shortHead.trimmingCharacters(in: .whitespacesAndNewlines)
+            }
+            if line.count >= 2 && line.count <= 40 && !line.contains("http") {
+                return line
+            }
+        }
+        return preLines.first.map { String($0.prefix(36)) }
     }
 
     private func firstRegexMatch(in text: String, pattern: String) -> String? {

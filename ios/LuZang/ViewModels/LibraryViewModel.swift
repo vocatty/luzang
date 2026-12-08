@@ -1,5 +1,13 @@
 import Foundation
 import SwiftUI
+import UIKit
+
+private struct PendingIngestTask {
+    let url: String?
+    let text: String?
+    let imagesData: [Data]
+    let collectionIds: [String]
+}
 
 @MainActor
 final class LibraryViewModel: ObservableObject {
@@ -21,7 +29,13 @@ final class LibraryViewModel: ObservableObject {
     @Published var searchQuery: String = ""
     @Published var viewAsList: Bool = true
     @Published var isProcessing: Bool = false
+    @Published var queuePendingCount: Int = 0
+    @Published var queueTotalCount: Int = 0
+    @Published var queueCompletedCount: Int = 0
     @Published var toastMessage: String? = nil
+
+    private var pendingQueue: [PendingIngestTask] = []
+    private var isQueueRunning = false
 
     private let aiService = AIOrganizerService()
     private let syncService = CloudSyncService()
@@ -275,11 +289,7 @@ final class LibraryViewModel: ObservableObject {
         let jsonFiles = files.filter { $0.pathExtension == "json" }
         guard !jsonFiles.isEmpty else { return }
 
-        isProcessing = true
-        defer { isProcessing = false }
-
-        var importedCount = 0
-        var mergedCount = 0
+        var tasks: [PendingIngestTask] = []
         for file in jsonFiles {
             guard let data = try? Data(contentsOf: file),
                   let payload = try? JSONDecoder().decode(PendingSharePayload.self, from: data) else {
@@ -294,47 +304,86 @@ final class LibraryViewModel: ObservableObject {
                 try? FileManager.default.removeItem(at: imgURL)
             }
             try? FileManager.default.removeItem(at: file)
-
-            let organizedRaw = await aiService.organize(
-                url: payload.url,
-                pastedText: payload.text,
-                imagesData: imgDatas,
-                collectionIds: [],
-                settings: settings
-            )
-            let organized = autoAssignCountryCollection(for: organizedRaw)
-            ensureCategoryRegistered(organized.category)
-            let dedup = DeduplicationService.insertOrDeduplicate(existing: items, incoming: organized)
-            items = dedup.items
-            if dedup.wasDuplicate { mergedCount += 1 } else { importedCount += 1 }
+            tasks.append(PendingIngestTask(url: payload.url, text: payload.text, imagesData: imgDatas, collectionIds: []))
         }
-        saveToDisk()
-        if importedCount > 0 || mergedCount > 0 {
-            showToast("已自動整理分享項目：新增 \(importedCount) 筆、自動合併去重 \(mergedCount) 筆！")
-        }
+        enqueueTasks(tasks, sourceLabel: "分享內容")
     }
 
     func addNewItem(url: String?, text: String?, imagesData: [Data], collectionIds: [String]) async {
+        enqueueTasks([PendingIngestTask(url: url, text: text, imagesData: imagesData, collectionIds: collectionIds)], sourceLabel: "新增收藏")
+    }
+
+    private func enqueueTasks(_ tasks: [PendingIngestTask], sourceLabel: String) {
+        guard !tasks.isEmpty else { return }
+        pendingQueue.append(contentsOf: tasks)
+        queuePendingCount += tasks.count
+        queueTotalCount += tasks.count
         isProcessing = true
-        defer { isProcessing = false }
+        showToast("✅ 已收到\(sourceLabel)（待處理 \(queuePendingCount) 筆），背景 AI 分類中...")
+        startQueueIfNeeded()
+    }
 
-        let organizedRaw = await aiService.organize(
-            url: url,
-            pastedText: text,
-            imagesData: imagesData,
-            collectionIds: collectionIds,
-            settings: settings
-        )
-        let organized = autoAssignCountryCollection(for: organizedRaw)
-        ensureCategoryRegistered(organized.category)
-        let dedup = DeduplicationService.insertOrDeduplicate(existing: items, incoming: organized)
-        items = dedup.items
-        saveToDisk()
+    private func startQueueIfNeeded() {
+        guard !isQueueRunning else { return }
+        isQueueRunning = true
+        Task {
+            var bgTaskId: UIBackgroundTaskIdentifier = .invalid
+            bgTaskId = UIApplication.shared.beginBackgroundTask(withName: "LuZangAIQueue") {
+                if bgTaskId != .invalid {
+                    UIApplication.shared.endBackgroundTask(bgTaskId)
+                    bgTaskId = .invalid
+                }
+            }
 
-        if dedup.wasDuplicate {
-            showToast("偵測重複收藏「\(dedup.keptItem.title)」（\(dedup.reason ?? "重複")），已自動合併只留一份！")
-        } else {
-            showToast("已自動分類至「\(organized.category)」並完成防失效封存！")
+            var importedCount = 0
+            var mergedCount = 0
+            var lastCategory = ""
+            var lastKeptTitle = ""
+
+            while !pendingQueue.isEmpty {
+                let task = pendingQueue.removeFirst()
+                let organizedRaw = await aiService.organize(
+                    url: task.url,
+                    pastedText: task.text,
+                    imagesData: task.imagesData,
+                    collectionIds: task.collectionIds,
+                    settings: settings
+                )
+                let organized = autoAssignCountryCollection(for: organizedRaw)
+                ensureCategoryRegistered(organized.category)
+                let dedup = DeduplicationService.insertOrDeduplicate(existing: items, incoming: organized)
+                items = dedup.items
+                saveToDisk()
+
+                if dedup.wasDuplicate {
+                    mergedCount += 1
+                    lastKeptTitle = dedup.keptItem.title
+                } else {
+                    importedCount += 1
+                    lastCategory = organized.category
+                }
+                queueCompletedCount += 1
+                queuePendingCount = max(0, queuePendingCount - 1)
+            }
+
+            isQueueRunning = false
+            isProcessing = false
+            queueTotalCount = 0
+            queueCompletedCount = 0
+
+            if bgTaskId != .invalid {
+                UIApplication.shared.endBackgroundTask(bgTaskId)
+            }
+
+            if importedCount + mergedCount == 1 {
+                if mergedCount == 1 {
+                    showToast("偵測重複「\(lastKeptTitle)」，已自動合併只留一份！")
+                } else {
+                    showToast("✨ 已完成分類至「\(lastCategory)」並封存！")
+                }
+            } else if importedCount + mergedCount > 1 {
+                showToast("✨ 背景 AI 整理完成：新增 \(importedCount) 筆、自動合併 \(mergedCount) 筆！")
+            }
         }
     }
 

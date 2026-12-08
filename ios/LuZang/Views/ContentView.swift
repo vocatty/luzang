@@ -260,13 +260,37 @@ struct ContentView: View {
                         .padding(.horizontal)
                     }
 
-                    if vm.isProcessing {
-                        HStack(spacing: 10) {
-                            ProgressView()
-                            Text("正在整理收藏、封存原圖並檢查重複項目...")
-                                .font(.subheadline)
-                                .foregroundStyle(.secondary)
+                    if vm.queuePendingCount > 0 || vm.isProcessing {
+                        VStack(alignment: .leading, spacing: 6) {
+                            HStack {
+                                Text("⏳ AI 背景整理分類中")
+                                    .font(.subheadline.weight(.bold))
+                                Spacer()
+                                if vm.queuePendingCount > 0 {
+                                    Text("待處理 \(vm.queuePendingCount) 筆")
+                                        .font(.caption.weight(.bold))
+                                        .padding(.horizontal, 8)
+                                        .padding(.vertical, 3)
+                                        .background(Color.accentColor.opacity(0.16))
+                                        .foregroundStyle(Color.accentColor)
+                                        .clipShape(Capsule())
+                                }
+                            }
+                            if vm.queueTotalCount > 0 {
+                                ProgressView(
+                                    value: Double(vm.queueCompletedCount),
+                                    total: Double(max(1, vm.queueTotalCount))
+                                )
+                                .tint(Color.accentColor)
+                                Text("已完成 \(vm.queueCompletedCount) / \(vm.queueTotalCount) 筆，可繼續瀏覽其他卡片")
+                                    .font(.caption)
+                                    .foregroundStyle(.secondary)
+                            } else {
+                                ProgressView()
+                            }
                         }
+                        .padding(12)
+                        .background(Color(.secondarySystemBackground), in: RoundedRectangle(cornerRadius: 14))
                         .padding(.horizontal)
                     }
 

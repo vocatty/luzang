@@ -456,7 +456,7 @@ actor AIOrganizerService {
         let imageUrl = rawImage.map { decodeHTMLEntities($0) }
 
         let host = parsed.host?.lowercased() ?? ""
-        let isRestricted = ["instagram.com", "threads.net", "threads.com", "tiktok.com", "facebook.com"].contains { host.contains($0) }
+        let isRestricted = ["instagram.com", "threads.net", "threads.com", "tiktok.com", "facebook.com", "fb.watch", "x.com", "twitter.com", "xiaohongshu.com", "xhslink.com"].contains { host.contains($0) }
         return (title, desc, imageUrl, isRestricted && (desc?.count ?? 0) < 80)
     }
 
@@ -705,12 +705,18 @@ actor AIOrganizerService {
 
     private func cleanSocialTitle(_ raw: String) -> String {
         var s = raw.trimmingCharacters(in: .whitespacesAndNewlines)
-        // 移除「XXX 在 Instagram: "內容"」或「Threads 上的 XXX：內容」樣板前綴
-        let patterns = [
-            #"^[^:：]{1,40}(?:在\s*Instagram|on\s*Instagram)[：:]\s*[「"']?"#,
+        // 移除 IG / Threads / FB / TikTok / YouTube 等平台樣板前綴與後綴
+        let prefixPatterns = [
+            #"^[^:：]{1,40}(?:在\s*Instagram|on\s*Instagram|在\s*Facebook|on\s*Facebook)[：:]\s*[「"']?"#,
             #"^(?:Threads\s*上的|[^|｜]+on\s*Threads)[：:\s]*"#
         ]
-        for pat in patterns {
+        for pat in prefixPatterns {
+            s = s.replacingOccurrences(of: pat, with: "", options: [.regularExpression, .caseInsensitive])
+        }
+        let suffixPatterns = [
+            #"\s*[-|｜]\s*(?:TikTok|Facebook|Instagram|Threads|YouTube)\s*$"#
+        ]
+        for pat in suffixPatterns {
             s = s.replacingOccurrences(of: pat, with: "", options: [.regularExpression, .caseInsensitive])
         }
         s = s.trimmingCharacters(in: CharacterSet(charactersIn: "「」\"' \n"))
@@ -781,6 +787,8 @@ actor AIOrganizerService {
         if host.contains("tiktok.com") { return "tiktok" }
         if host.contains("facebook.com") || host.contains("fb.watch") { return "facebook" }
         if host.contains("x.com") || host.contains("twitter.com") { return "x" }
+        if host.contains("xiaohongshu.com") || host.contains("xhslink.com") { return "xiaohongshu" }
+        if host.contains("pinterest.") || host.contains("pin.it") { return "pinterest" }
         return "web"
     }
 

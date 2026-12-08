@@ -126,7 +126,9 @@ final class ShareViewController: UIViewController {
                     let target = inboxDir.appendingPathComponent("share_\(UUID().uuidString).json")
                     try? jsonData.write(to: target)
                 }
-                self.finish(with: "✅ 已收入旅藏！下次開啟 App 將自動分類、保留原圖並去重。")
+                let pendingFiles = (try? FileManager.default.contentsOfDirectory(at: inboxDir, includingPropertiesForKeys: nil))?
+                    .filter { $0.pathExtension == "json" }.count ?? 1
+                self.finish(with: "✅ 已成功轉存至旅藏！（待整理 \(pendingFiles) 筆）\n可繼續瀏覽，打開旅藏後將在背景自動 AI 分類。")
             } else {
                 self.openMainAppFallback(url: capturedURL, text: textJoined)
             }
@@ -160,7 +162,7 @@ final class ShareViewController: UIViewController {
 
     private func finish(with message: String) {
         statusLabel.text = message
-        DispatchQueue.main.asyncAfter(deadline: .now() + 0.9) {
+        DispatchQueue.main.asyncAfter(deadline: .now() + 1.2) {
             self.extensionContext?.completeRequest(returningItems: nil, completionHandler: nil)
         }
     }

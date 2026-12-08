@@ -783,8 +783,89 @@ actor AIOrganizerService {
             }
         }
 
+        // 若 MapKit + Nominatim 後仍缺座標、地址或店名，使用免費 Photon（OSM 開源模糊搜尋）補齊
+        let finalNeedsGeo = place.latitude == nil || place.longitude == nil
+        let finalNeedsAddr = (place.address ?? "").trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
+        let finalNeedsName = (updated.originalName ?? "").trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
+        if finalNeedsGeo || finalNeedsAddr || finalNeedsName {
+            if let photon = await fetchPhotonSupplement(queries: uniqueQueries, knownCountry: updated.country) {
+                if finalNeedsGeo, let lat = photon.lat, let lon = photon.lon {
+                    place.latitude = lat
+                    place.longitude = lon
+                    updated.fieldProvenance["coordinates"] = "verified_supplement"
+                }
+                if finalNeedsAddr, let addr = photon.address, !addr.isEmpty {
+                    place.address = addr
+                    updated.fieldProvenance["address"] = "verified_supplement"
+                }
+                if finalNeedsName, let name = photon.name, !name.isEmpty {
+                    updated.originalName = name
+                    if ["未命名收藏", "照片／截圖收藏"].contains(updated.title) || updated.title.count <= 4 {
+                        updated.title = name
+                    }
+                }
+                if (updated.country ?? "").isEmpty, let c = photon.country, !c.isEmpty {
+                    updated.country = c
+                }
+                if (updated.city ?? "").isEmpty, let city = photon.city, !city.isEmpty {
+                    updated.city = city
+                }
+            }
+        }
+
         updated.placeInfo = place
         return updated
+    }
+
+    private func fetchPhotonSupplement(
+        queries: [String],
+        knownCountry: String?
+    ) async -> (name: String?, address: String?, country: String?, city: String?, lat: Double?, lon: Double?)? {
+        let countryFilter = (knownCountry ?? "").trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
+        for q in queries.prefix(2) {
+            guard let encoded = q.addingPercentEncoding(withAllowedCharacters: .urlQueryAllowed),
+                  let url = URL(string: "https://photon.komoot.io/api/?q=\(encoded)&limit=3") else {
+                continue
+            }
+            var req = URLRequest(url: url)
+            req.timeoutInterval = 8
+            req.setValue("CollistApp/1.0 (https://github.com/vocatty/luzang)", forHTTPHeaderField: "User-Agent")
+            guard let (data, resp) = try? await URLSession.shared.data(for: req),
+                  (resp as? HTTPURLResponse)?.statusCode == 200,
+                  let root = try? JSONSerialization.jsonObject(with: data) as? [String: Any],
+                  let features = root["features"] as? [[String: Any]],
+                  !features.isEmpty else {
+                continue
+            }
+            let picked = features.first { feat in
+                guard !countryFilter.isEmpty,
+                      let props = feat["properties"] as? [String: Any],
+                      let c = (props["country"] as? String)?.lowercased() else {
+                    return true
+                }
+                return c.contains(countryFilter) || countryFilter.contains(c)
+            } ?? features.first
+
+            guard let feature = picked else { continue }
+            let props = feature["properties"] as? [String: Any]
+            let geom = feature["geometry"] as? [String: Any]
+            let coords = geom?["coordinates"] as? [Double]
+            let lon = coords?.first
+            let lat = coords?.count ?? 0 >= 2 ? coords?[1] : nil
+
+            let name = (props?["name"] as? String)?.trimmingCharacters(in: .whitespacesAndNewlines)
+            let country = (props?["country"] as? String)?.trimmingCharacters(in: .whitespacesAndNewlines)
+            let city = ((props?["city"] as? String) ?? (props?["state"] as? String))?.trimmingCharacters(in: .whitespacesAndNewlines)
+            let addrParts = [
+                props?["state"] as? String,
+                props?["city"] as? String,
+                props?["street"] as? String,
+                props?["housenumber"] as? String
+            ].compactMap { $0?.trimmingCharacters(in: .whitespacesAndNewlines) }.filter { !$0.isEmpty }
+            let address = addrParts.isEmpty ? nil : addrParts.joined(separator: " ")
+            return (name, address, country, city, lat, lon)
+        }
+        return nil
     }
 
     private func callGeminiEndpoint(endpoint: URL, apiKey: String, body: [String: Any]) async throws -> String {

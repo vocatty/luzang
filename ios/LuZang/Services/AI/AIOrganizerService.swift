@@ -391,18 +391,19 @@ actor AIOrganizerService {
             guard let du = img.dataUrl else { return nil }
             return ["fileName": img.fileName, "mimeType": img.mimeType, "dataUrl": du]
         }
+        let aiConfig: [String: Any] = [
+            "provider": settings.aiProvider.rawValue,
+            "apiKey": apiKey.isEmpty ? NSNull() : (apiKey as Any),
+            "model": settings.aiModel.isEmpty ? NSNull() : (settings.aiModel as Any),
+            "baseUrl": settings.customAIBaseUrl.isEmpty ? NSNull() : (settings.customAIBaseUrl as Any)
+        ]
         let body: [String: Any] = [
-            "url": url as Any,
-            "pastedText": pastedText as Any,
+            "url": url.map { $0 as Any } ?? NSNull(),
+            "pastedText": pastedText.map { $0 as Any } ?? NSNull(),
             "images": imgPayload,
             "collectionIds": collectionIds,
             "enableGeocode": true,
-            "aiConfig": [
-                "provider": settings.aiProvider.rawValue,
-                "apiKey": apiKey.isEmpty ? NSNull() : apiKey,
-                "model": settings.aiModel.isEmpty ? NSNull() : settings.aiModel,
-                "baseUrl": settings.customAIBaseUrl.isEmpty ? NSNull() : settings.customAIBaseUrl
-            ]
+            "aiConfig": aiConfig
         ]
         guard let encoded = try? JSONSerialization.data(withJSONObject: body) else { return nil }
         req.httpBody = encoded

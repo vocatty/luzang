@@ -41,7 +41,25 @@ struct SettingsView: View {
                             Text(kind.displayName).tag(kind)
                         }
                     }
-                    TextField("雲端同步資料夾名稱", text: $vm.settings.syncFolderName)
+                    TextField("雲端同步資料夾名稱（預設 Collist）", text: $vm.settings.syncFolderName)
+                    HStack(spacing: 8) {
+                        Text("預設快選：")
+                            .font(.caption)
+                            .foregroundStyle(.secondary)
+                        ForEach(["Collist", "旅藏"], id: \.self) { preset in
+                            Button(preset) {
+                                vm.settings.syncFolderName = preset
+                                vm.saveToDisk()
+                            }
+                            .font(.caption.weight(.semibold))
+                            .buttonStyle(.bordered)
+                            .tint(vm.settings.syncFolderName == preset ? .accentColor : .secondary)
+                        }
+                        Spacer()
+                    }
+                    Text("首次建立雲端同步時，若雲端尚未有此資料夾會自動為您建立。")
+                        .font(.caption2)
+                        .foregroundStyle(.secondary)
 
                     switch vm.settings.storageProvider {
                     case .googleDrive:

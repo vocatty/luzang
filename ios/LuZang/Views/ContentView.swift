@@ -98,6 +98,23 @@ struct ContentView: View {
                         .padding(.horizontal)
                     }
 
+                    // 國家快捷篩選（與分類交叉篩選）
+                    if !vm.availableCountries.isEmpty {
+                        ScrollView(.horizontal, showsIndicators: false) {
+                            HStack(spacing: 6) {
+                                filterChip(title: "🌍 全部國家", active: vm.selectedCountry == nil, compact: true) {
+                                    vm.selectedCountry = nil
+                                }
+                                ForEach(vm.availableCountries, id: \.self) { country in
+                                    filterChip(title: "\(countryFlag(country)) \(country)", active: vm.selectedCountry == country, compact: true) {
+                                        vm.selectedCountry = (vm.selectedCountry == country) ? nil : country
+                                    }
+                                }
+                            }
+                            .padding(.horizontal)
+                        }
+                    }
+
                     // 城市快捷篩選
                     if !vm.availableCities.isEmpty {
                         ScrollView(.horizontal, showsIndicators: false) {
@@ -323,6 +340,7 @@ struct ContentView: View {
                             active: vm.selectedCategory == nil && vm.selectedCity == nil && vm.selectedCollectionId == nil && !vm.onlyNeedsSupplement
                         ) {
                             vm.selectedCategory = nil
+                            vm.selectedCountry = nil
                             vm.selectedCity = nil
                             vm.selectedCollectionId = nil
                             vm.onlyNeedsSupplement = false
@@ -336,6 +354,7 @@ struct ContentView: View {
                         ) {
                             vm.onlyNeedsSupplement = true
                             vm.selectedCategory = nil
+                            vm.selectedCountry = nil
                             vm.selectedCity = nil
                             vm.selectedCollectionId = nil
                             showSidebar = false
@@ -356,6 +375,25 @@ struct ContentView: View {
                                 vm.onlyNeedsSupplement = false
                                 vm.selectedCategory = (vm.selectedCategory == cat) ? nil : cat
                                 showSidebar = false
+                            }
+                        }
+                    }
+
+                    if !vm.availableCountries.isEmpty {
+                        VStack(alignment: .leading, spacing: 4) {
+                            sidebarSectionTitle("國家篩選")
+                            ForEach(vm.availableCountries, id: \.self) { country in
+                                let count = vm.items.filter { !$0.deleted && $0.country == country }.count
+                                sidebarRow(
+                                    icon: nil,
+                                    emoji: countryFlag(country),
+                                    title: country,
+                                    count: count,
+                                    active: vm.selectedCountry == country
+                                ) {
+                                    vm.selectedCountry = (vm.selectedCountry == country) ? nil : country
+                                    showSidebar = false
+                                }
                             }
                         }
                     }
@@ -461,6 +499,27 @@ struct ContentView: View {
             .padding(.vertical, 8)
             .background(active ? Color.accentColor.opacity(0.14) : Color.clear, in: RoundedRectangle(cornerRadius: 10))
             .foregroundStyle(active ? Color.accentColor : .primary)
+        }
+    }
+
+    private func countryFlag(_ country: String) -> String {
+        switch country {
+        case "日本": return "🇯🇵"
+        case "越南": return "🇻🇳"
+        case "韓國": return "🇰🇷"
+        case "台灣", "臺灣": return "🇹🇼"
+        case "泰國": return "🇹🇭"
+        case "新加坡": return "🇸🇬"
+        case "香港": return "🇭🇰"
+        case "澳門": return "🇲🇴"
+        case "馬來西亞": return "🇲🇾"
+        case "印尼": return "🇮🇩"
+        case "法國": return "🇫🇷"
+        case "英國": return "🇬🇧"
+        case "義大利": return "🇮🇹"
+        case "美國": return "🇺🇸"
+        case "澳洲": return "🇦🇺"
+        default: return "🌍"
         }
     }
 

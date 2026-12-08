@@ -59,10 +59,27 @@ actor AIOrganizerService {
             return await enrichWithMapKit(relayItem)
         }
 
-        // 3. 本機直接讀取截圖 OCR（繁中／日文／英文／韓文原字保留）+ 抓取公開網頁摘要
+        // 3. 本機直接讀取截圖 OCR（繁中／日／英／韓與多國語言）+ 抓取公開網頁摘要與封面圖
         let ocrText = await runVisionOCR(imagesData: imagesData)
         let webMeta = await fetchLightweightWebMetadata(url: url)
         let platform = detectPlatform(url: url, hasImages: !imagesData.isEmpty)
+
+        if archivedImages.isEmpty, let ogImgUrl = webMeta.imageUrl,
+           let imgURL = URL(string: ogImgUrl),
+           let (imgData, imgResp) = try? await URLSession.shared.data(from: imgURL),
+           (imgResp as? HTTPURLResponse)?.statusCode == 200,
+           !imgData.isEmpty {
+            let compressed = compressJPEG(imgData)
+            let b64 = compressed.base64EncodedString()
+            archivedImages.append(
+                ArchivedImage(
+                    fileName: "cover_\(UUID().uuidString.prefix(8)).jpg",
+                    mimeType: "image/jpeg",
+                    dataUrl: "data:image/jpeg;base64,\(b64)",
+                    caption: "自動封存來源封面圖"
+                )
+            )
+        }
 
         var evidenceParts: [String] = []
         if let title = webMeta.title, !title.isEmpty { evidenceParts.append("【來源標題】\(title)") }
@@ -416,22 +433,72 @@ actor AIOrganizerService {
         return try? JSONDecoder().decode(Wrapper.self, from: data).item
     }
 
-    private func fetchLightweightWebMetadata(url: String?) async -> (title: String?, description: String?, incomplete: Bool) {
-        guard let raw = url, let parsed = URL(string: raw) else { return (nil, nil, false) }
+    private func fetchLightweightWebMetadata(url: String?) async -> (title: String?, description: String?, imageUrl: String?, incomplete: Bool) {
+        guard let raw = url, let parsed = URL(string: raw) else { return (nil, nil, nil, false) }
         var req = URLRequest(url: parsed)
         req.timeoutInterval = 8
         req.setValue("Mozilla/5.0 (iPhone; CPU iPhone OS 18_0 like Mac OS X) AppleWebKit/605.1.15", forHTTPHeaderField: "User-Agent")
         guard let (data, resp) = try? await URLSession.shared.data(for: req),
               (resp as? HTTPURLResponse)?.statusCode == 200,
-              let html = String(data: data, encoding: .utf8) else {
-            return (nil, nil, true)
+              let html = String(data: data, encoding: .utf8) ?? String(data: data, encoding: .unicode) else {
+            return (nil, nil, nil, true)
         }
-        let title = firstRegexMatch(in: html, pattern: #"<meta[^>]+property=["']og:title["'][^>]+content=["']([^"']+)["']"#)
-            ?? firstRegexMatch(in: html, pattern: #"<title>([^<]+)</title>"#)
-        let desc = firstRegexMatch(in: html, pattern: #"<meta[^>]+property=["']og:description["'][^>]+content=["']([^"']+)["']"#)
+        let rawTitle = extractMetaContent(in: html, property: "og:title")
+            ?? firstRegexMatch(in: html, pattern: #"<title[^>]*>([^<]+)</title>"#)
+        let rawDesc = extractMetaContent(in: html, property: "og:description")
+            ?? extractMetaContent(in: html, name: "description")
+        let rawImage = extractMetaContent(in: html, property: "og:image")
+
+        let title = rawTitle.map { decodeHTMLEntities($0) }
+        let desc = rawDesc.map { decodeHTMLEntities($0) }
+        let imageUrl = rawImage.map { decodeHTMLEntities($0) }
+
         let host = parsed.host?.lowercased() ?? ""
-        let isRestricted = ["instagram.com", "threads.net", "tiktok.com", "facebook.com"].contains { host.contains($0) }
-        return (title, desc, isRestricted && (desc?.count ?? 0) < 80)
+        let isRestricted = ["instagram.com", "threads.net", "threads.com", "tiktok.com", "facebook.com"].contains { host.contains($0) }
+        return (title, desc, imageUrl, isRestricted && (desc?.count ?? 0) < 80)
+    }
+
+    private func extractMetaContent(in html: String, property: String? = nil, name: String? = nil) -> String? {
+        let attr = property != nil ? "property" : "name"
+        let key = NSRegularExpression.escapedPattern(for: property ?? name ?? "")
+        let p1 = "<meta[^>]+\\b\(attr)=[\"']\(key)[\"'][^>]+\\bcontent=[\"']([^\"']+)[\"']"
+        let p2 = "<meta[^>]+\\bcontent=[\"']([^\"']+)[\"'][^>]+\\b\(attr)=[\"']\(key)[\"']"
+        return firstRegexMatch(in: html, pattern: p1) ?? firstRegexMatch(in: html, pattern: p2)
+    }
+
+    private func decodeHTMLEntities(_ text: String) -> String {
+        var result = text
+            .replacingOccurrences(of: "&quot;", with: "\"")
+            .replacingOccurrences(of: "&apos;", with: "'")
+            .replacingOccurrences(of: "&#39;", with: "'")
+            .replacingOccurrences(of: "&lt;", with: "<")
+            .replacingOccurrences(of: "&gt;", with: ">")
+            .replacingOccurrences(of: "&nbsp;", with: " ")
+            .replacingOccurrences(of: "&amp;", with: "&")
+
+        if let hexRegex = try? NSRegularExpression(pattern: #"&#x([0-9A-Fa-f]+);"#) {
+            let matches = hexRegex.matches(in: result, range: NSRange(result.startIndex..., in: result)).reversed()
+            for m in matches where m.numberOfRanges > 1 {
+                if let fullR = Range(m.range, in: result),
+                   let hexR = Range(m.range(at: 1), in: result),
+                   let code = UInt32(result[hexR], radix: 16),
+                   let scalar = UnicodeScalar(code) {
+                    result.replaceSubrange(fullR, with: String(scalar))
+                }
+            }
+        }
+        if let decRegex = try? NSRegularExpression(pattern: #"&#(\d+);"#) {
+            let matches = decRegex.matches(in: result, range: NSRange(result.startIndex..., in: result)).reversed()
+            for m in matches where m.numberOfRanges > 1 {
+                if let fullR = Range(m.range, in: result),
+                   let decR = Range(m.range(at: 1), in: result),
+                   let code = UInt32(result[decR]),
+                   let scalar = UnicodeScalar(code) {
+                    result.replaceSubrange(fullR, with: String(scalar))
+                }
+            }
+        }
+        return result.trimmingCharacters(in: .whitespacesAndNewlines)
     }
 
     private func buildLocalRuleItem(
@@ -445,29 +512,56 @@ actor AIOrganizerService {
     ) -> SavedItem {
         let lower = combinedText.lowercased()
         let category: String
-        if ["伴手禮", "名產", "餅乾", "必買", "退稅", "機場", "souvenir"].contains(where: { lower.contains($0) }) {
+        if ["伴手禮", "名產", "餅乾", "必買", "退稅", "機場", "購物", "逛街", "藥妝", "免稅", "souvenir", "shopping", "🛍"].contains(where: { lower.contains($0) }) {
             category = "伴手禮購物"
-        } else if ["拉麵", "燒肉", "壽司", "美食", "餐廳", "咖啡", "甜點", "必吃", "營業時間"].contains(where: { lower.contains($0) }) {
+        } else if ["拉麵", "燒肉", "壽司", "美食", "餐廳", "咖啡", "甜點", "必吃", "營業時間", "小吃", "酒吧", "早午餐", "🍽", "🍜", "🍣", "☕", "🍰"].contains(where: { lower.contains($0) }) {
             category = "美食餐廳"
-        } else if ["景點", "神社", "行程", "飯店", "門票", "賞櫻", "賞楓"].contains(where: { lower.contains($0) }) {
-            category = "旅遊景點"
-        } else if ["食譜", "食材", "做法"].contains(where: { lower.contains($0) }) {
+        } else if ["食譜", "食材", "做法", "料理", "食譜分享", "煮法", "recipe", "🍳"].contains(where: { lower.contains($0) }) {
             category = "食譜料理"
+        } else if ["景點", "神社", "行程", "飯店", "住宿", "門票", "賞櫻", "賞楓", "旅遊", "旅行", "自由行", "攻略", "travel", "trip", "✈️", "🧳"].contains(where: { lower.contains($0) }) {
+            category = "旅遊景點"
         } else {
             category = "影音文章"
         }
 
-        let cityPairs: [(String, String)] = [
-            ("東京", "日本"), ("銀座", "日本"), ("京都", "日本"), ("大阪", "日本"),
-            ("北海道", "日本"), ("沖繩", "日本"), ("福岡", "日本"),
-            ("首爾", "韓國"), ("釜山", "韓國"), ("台北", "台灣"), ("台南", "台灣"), ("曼谷", "泰國")
+        let cityPairs: [(String, String, String)] = [
+            ("東京", "東京", "日本"), ("銀座", "東京", "日本"), ("新宿", "東京", "日本"), ("澀谷", "東京", "日本"), ("淺草", "東京", "日本"),
+            ("京都", "京都", "日本"), ("大阪", "大阪", "日本"), ("北海道", "北海道", "日本"), ("札幌", "札幌", "日本"),
+            ("沖繩", "沖繩", "日本"), ("福岡", "福岡", "日本"), ("名古屋", "名古屋", "日本"),
+            ("首爾", "首爾", "韓國"), ("釜山", "釜山", "韓國"), ("濟州", "濟州", "韓國"),
+            ("台北", "台北", "台灣"), ("台中", "台中", "台灣"), ("台南", "台南", "台灣"), ("高雄", "高雄", "台灣"),
+            ("曼谷", "曼谷", "泰國"), ("清邁", "清邁", "泰國"), ("普吉", "普吉", "泰國"),
+            ("胡志明", "胡志明", "越南"), ("河內", "河內", "越南"), ("峴港", "峴港", "越南"), ("富國島", "富國島", "越南"),
+            ("新加坡", "新加坡", "新加坡"), ("香港", "香港", "香港"), ("澳門", "澳門", "澳門"),
+            ("吉隆坡", "吉隆坡", "馬來西亞"), ("峇里島", "峇里島", "印尼"),
+            ("巴黎", "巴黎", "法國"), ("倫敦", "倫敦", "英國"), ("紐約", "紐約", "美國"), ("雪梨", "雪梨", "澳洲")
         ]
         var detectedCity: String?
         var detectedCountry: String?
-        for (city, country) in cityPairs where combinedText.contains(city) {
-            detectedCity = city == "銀座" ? "東京" : city
+        for (keyword, city, country) in cityPairs where lower.contains(keyword.lowercased()) {
+            detectedCity = city
             detectedCountry = country
             break
+        }
+        if detectedCountry == nil {
+            let countryPairs: [(String, String)] = [
+                ("日本", "日本"), ("japan", "日本"),
+                ("越南", "越南"), ("vietnam", "越南"),
+                ("韓國", "韓國"), ("korea", "韓國"),
+                ("台灣", "台灣"), ("臺灣", "台灣"), ("taiwan", "台灣"),
+                ("泰國", "泰國"), ("thailand", "泰國"),
+                ("馬來西亞", "馬來西亞"), ("malaysia", "馬來西亞"),
+                ("印尼", "印尼"), ("indonesia", "印尼"),
+                ("法國", "法國"), ("france", "法國"),
+                ("英國", "英國"), ("uk", "英國"),
+                ("義大利", "義大利"), ("italy", "義大利"),
+                ("美國", "美國"), ("usa", "美國"),
+                ("澳洲", "澳洲"), ("australia", "澳洲")
+            ]
+            for (kw, country) in countryPairs where lower.contains(kw) {
+                detectedCountry = country
+                break
+            }
         }
 
         let firstLine = combinedText.split(separator: "\n").map(String.init).first(where: { !$0.hasPrefix("【") && !$0.isEmpty })

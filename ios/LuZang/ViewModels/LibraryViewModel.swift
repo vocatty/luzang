@@ -9,6 +9,7 @@ final class LibraryViewModel: ObservableObject {
     @Published var settings: AppSettings = AppSettings()
 
     @Published var selectedCategory: String? = nil
+    @Published var selectedCountry: String? = nil
     @Published var selectedCity: String? = nil
     @Published var selectedCollectionId: String? = nil
     @Published var onlyNeedsSupplement: Bool = false
@@ -40,6 +41,7 @@ final class LibraryViewModel: ObservableObject {
             if item.deleted { return false }
             if onlyNeedsSupplement && item.completeness != "needs_supplement" { return false }
             if let cat = selectedCategory, item.category != cat { return false }
+            if let country = selectedCountry, item.country != country { return false }
             if let city = selectedCity, item.city != city { return false }
             if let colId = selectedCollectionId, !item.collectionIds.contains(colId) { return false }
             if !q.isEmpty && !matchesSearch(item, query: q) { return false }
@@ -69,8 +71,12 @@ final class LibraryViewModel: ObservableObject {
         }
     }
 
+    var availableCountries: [String] {
+        Array(Set(items.filter { !$0.deleted }.compactMap { $0.country }.filter { !$0.isEmpty })).sorted()
+    }
+
     var availableCities: [String] {
-        Array(Set(items.compactMap { $0.city })).sorted()
+        Array(Set(items.filter { !$0.deleted }.compactMap { $0.city }.filter { !$0.isEmpty })).sorted()
     }
 
     func showToast(_ msg: String) {

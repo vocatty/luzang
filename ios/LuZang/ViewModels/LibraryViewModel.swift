@@ -365,7 +365,7 @@ final class LibraryViewModel: ObservableObject {
 
             while !pendingQueue.isEmpty {
                 let task = pendingQueue.removeFirst()
-                let organized = await aiService.organize(
+                let organizedList = await aiService.organizeAll(
                     url: task.url,
                     pastedText: task.text,
                     imagesData: task.imagesData,
@@ -376,18 +376,19 @@ final class LibraryViewModel: ObservableObject {
                 if let videoURL = task.videoFileURL {
                     try? FileManager.default.removeItem(at: videoURL)
                 }
-                ensureCategoryRegistered(organized.category)
-                let dedup = DeduplicationService.insertOrDeduplicate(existing: items, incoming: organized)
-                items = dedup.items
-                saveToDisk()
-
-                if dedup.wasDuplicate {
-                    mergedCount += 1
-                    lastKeptTitle = dedup.keptItem.title
-                } else {
-                    importedCount += 1
-                    lastCategory = organized.category
+                for organized in organizedList {
+                    ensureCategoryRegistered(organized.category)
+                    let dedup = DeduplicationService.insertOrDeduplicate(existing: items, incoming: organized)
+                    items = dedup.items
+                    if dedup.wasDuplicate {
+                        mergedCount += 1
+                        lastKeptTitle = dedup.keptItem.title
+                    } else {
+                        importedCount += 1
+                        lastCategory = organized.category
+                    }
                 }
+                saveToDisk()
                 queueCompletedCount += 1
                 queuePendingCount = max(0, queuePendingCount - 1)
             }

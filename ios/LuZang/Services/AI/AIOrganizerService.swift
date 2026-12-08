@@ -23,9 +23,84 @@ actor AIOrganizerService {
     3. category 優先歸類為「美食餐廳」、「旅遊景點」、「伴手禮購物」三者之一；其他精準分類可動態建立，不要使用「影音文章」。
     4. detailedGuide「核心重點」最上方請優先列出：店名（保留原文）、聯絡方式（電話／Email／IG／LINE，有就寫）、營業時間，其餘只補 1～3 句精簡重點，詳細內容留給原文備份即可。
     5. 嚴禁捏造地址、聯絡方式、營業時間、價位、付款方式或限定季節；來源沒提一律填 null。聯絡方式可填入 placeInfo.contactInfo。
-    6. 若介紹 2 個以上不同店家／商品，拆解填入 subItems 陣列並去重。
+    6. 若內容介紹 2 個以上不同品牌店家，或同品牌但不同地址／不同分店，請拆解填入 subItems 陣列並去重；若是同一家店內的多道必點菜色或多款伴手禮商品，請勿拆進 subItems，直接寫入同一張主卡片即可。
     7. 只輸出合法 JSON 物件，欄位對齊 title, originalName, category, country, city, area, tags, detailedGuide, highlights, warnings, placeInfo, souvenirInfo, subItems。
     """
+
+    func organizeAll(
+        url: String?,
+        pastedText: String?,
+        imagesData: [Data],
+        videoFileURL: URL? = nil,
+        collectionIds: [String],
+        settings: AppSettings
+    ) async -> [SavedItem] {
+        let primary = await organize(
+            url: url,
+            pastedText: pastedText,
+            imagesData: imagesData,
+            videoFileURL: videoFileURL,
+            collectionIds: collectionIds,
+            settings: settings
+        )
+        guard primary.subItems.count >= 2 else {
+            return [primary]
+        }
+
+        var expanded: [SavedItem] = []
+        for sub in primary.subItems.prefix(12) {
+            let subCat = sub.category.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
+                ? primary.category
+                : sub.category
+            let baseTags = [primary.country, primary.city, subCat]
+                .compactMap { $0 }
+                .filter { !$0.isEmpty }
+            let guideParts = [
+                "### \(sub.title)",
+                sub.originalName.flatMap { $0.isEmpty ? nil : "原文名稱：\($0)" },
+                sub.location.flatMap { $0.isEmpty ? nil : "地址／地點：\($0)" },
+                sub.summary.isEmpty ? nil : sub.summary
+            ].compactMap { $0 }
+
+            let standalone = SavedItem(
+                title: sub.title,
+                originalName: sub.originalName,
+                category: subCat,
+                country: primary.country,
+                city: primary.city,
+                area: primary.area,
+                collectionIds: primary.collectionIds,
+                tags: Array(Set(baseTags)),
+                detailedGuide: guideParts.joined(separator: "\n"),
+                highlights: sub.highlights.isEmpty ? primary.highlights : sub.highlights,
+                warnings: primary.warnings,
+                placeInfo: PlaceInfo(
+                    address: sub.location,
+                    latitude: sub.latitude,
+                    longitude: sub.longitude,
+                    priceRange: sub.price,
+                    paymentMethods: sub.paymentMethods,
+                    seasonalNote: sub.seasonalNote
+                ),
+                souvenirInfo: subCat == "伴手禮購物"
+                    ? SouvenirInfo(
+                        brand: sub.originalName,
+                        whereToBuy: sub.location,
+                        priceAndTaxFree: sub.price,
+                        paymentMethods: sub.paymentMethods,
+                        seasonalNote: sub.seasonalNote
+                    )
+                    : nil,
+                sourceUrl: primary.sourceUrl,
+                sourcePlatform: primary.sourcePlatform,
+                rawArchiveText: primary.rawArchiveText,
+                archivedImages: primary.archivedImages
+            )
+            let enriched = await enrichWithMapKit(standalone)
+            expanded.append(enriched)
+        }
+        return expanded.isEmpty ? [primary] : expanded
+    }
 
     func organize(
         url: String?,

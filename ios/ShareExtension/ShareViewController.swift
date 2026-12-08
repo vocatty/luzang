@@ -4,7 +4,7 @@ import UniformTypeIdentifiers
 /// 原生 iOS Share Extension：從 IG、Threads、TikTok、YouTube、Safari 或相簿點「分享」即可一鍵收入「旅藏」
 final class ShareViewController: UIViewController {
     private let appGroupId = "group.com.luzang.shared"
-    private let pasteboardType = "com.luzang.pending-share"
+    private let pasteboardPrefix = "COLLIST_SHARE_V1:"
     private let statusLabel = UILabel()
     private let spinner = UIActivityIndicatorView(style: .medium)
 
@@ -63,6 +63,11 @@ final class ShareViewController: UIViewController {
         let lock = NSLock()
 
         for extItem in items {
+            if let attrTitle = extItem.attributedTitle?.string, !attrTitle.isEmpty {
+                lock.lock()
+                capturedTexts.append(attrTitle)
+                lock.unlock()
+            }
             if let attrText = extItem.attributedContentText?.string, !attrText.isEmpty {
                 lock.lock()
                 capturedTexts.append(attrText)
@@ -76,6 +81,8 @@ final class ShareViewController: UIViewController {
                         var resolved: String?
                         if let url = obj as? URL {
                             resolved = url.absoluteString
+                        } else if let nsurl = obj as? NSURL, let s = nsurl.absoluteString {
+                            resolved = s
                         } else if let str = obj as? String {
                             resolved = str.trimmingCharacters(in: .whitespacesAndNewlines)
                         } else if let data = obj as? Data, let str = String(data: data, encoding: .utf8) {
@@ -160,9 +167,9 @@ final class ShareViewController: UIViewController {
             "createdAt": ISO8601DateFormatter().string(from: Date())
         ]
         if let data = try? JSONSerialization.data(withJSONObject: payload) {
-            UIPasteboard.general.setData(data, forPasteboardType: pasteboardType)
+            UIPasteboard.general.string = pasteboardPrefix + data.base64EncodedString()
         }
-        finish(with: "✅ 已成功轉存至旅藏！\n切換回旅藏 App 後將自動在背景 AI 分類。")
+        finish(with: "✅ 已成功轉存至旅藏！\n切回旅藏 App 後（若詢問貼上請點允許）將自動 AI 分類。")
     }
 
     private func finish(with message: String) {

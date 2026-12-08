@@ -281,10 +281,14 @@ final class LibraryViewModel: ObservableObject {
     func ingestPendingSharesFromExtension() async {
         var tasks: [PendingIngestTask] = []
 
-        if let pbData = UIPasteboard.general.data(forPasteboardType: "com.luzang.pending-share"),
-           let payload = try? JSONDecoder().decode(PendingSharePayload.self, from: pbData) {
-            UIPasteboard.general.setItems([], options: [:])
-            tasks.append(PendingIngestTask(url: payload.url, text: payload.text, imagesData: [], collectionIds: []))
+        let prefix = "COLLIST_SHARE_V1:"
+        if let pbStr = UIPasteboard.general.string, pbStr.hasPrefix(prefix) {
+            let b64 = String(pbStr.dropFirst(prefix.count))
+            if let pbData = Data(base64Encoded: b64),
+               let payload = try? JSONDecoder().decode(PendingSharePayload.self, from: pbData) {
+                UIPasteboard.general.string = ""
+                tasks.append(PendingIngestTask(url: payload.url, text: payload.text, imagesData: [], collectionIds: []))
+            }
         }
 
         if let container = FileManager.default.containerURL(forSecurityApplicationGroupIdentifier: AppConstants.appGroupId) {

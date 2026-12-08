@@ -195,10 +195,13 @@ struct ContentView: View {
                     .accessibilityLabel("掃描並自動去重")
                 }
                 ToolbarItemGroup(placement: .topBarTrailing) {
-                    Button {
-                        Task { await vm.syncWithCloud() }
-                    } label: {
-                        Image(systemName: "icloud.and.arrow.up")
+                    if vm.settings.storageProvider != .local {
+                        Button {
+                            Task { await vm.syncWithCloud() }
+                        } label: {
+                            Image(systemName: "arrow.triangle.2.circlepath.icloud")
+                        }
+                        .accessibilityLabel("同步至 \(vm.settings.storageProvider.displayName)")
                     }
                     Button {
                         showAddSheet = true
@@ -474,6 +477,31 @@ struct ContentView: View {
                 }
                 .padding(14)
             }
+
+            Divider()
+            HStack(spacing: 8) {
+                if vm.settings.storageProvider == .local {
+                    Image(systemName: "iphone")
+                        .foregroundStyle(.secondary)
+                    Text("本機自動儲存中（可於設定啟用雲端同步）")
+                        .font(.caption)
+                        .foregroundStyle(.secondary)
+                } else {
+                    Image(systemName: "icloud")
+                        .foregroundStyle(Color.accentColor)
+                    Text(vm.settings.storageProvider.displayName)
+                        .font(.caption.weight(.semibold))
+                        .lineLimit(1)
+                    Spacer()
+                    Button("同步") {
+                        showSidebar = false
+                        Task { await vm.syncWithCloud() }
+                    }
+                    .font(.caption.weight(.bold))
+                }
+            }
+            .padding(.horizontal, 16)
+            .padding(.vertical, 10)
         }
         .frame(width: 280)
         .frame(maxHeight: .infinity)

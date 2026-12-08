@@ -181,7 +181,7 @@ enum AIProviderKind: String, Codable, CaseIterable, Identifiable {
 }
 
 struct AppSettings: Codable {
-    var storageProvider: StorageProviderKind = .googleDrive
+    var storageProvider: StorageProviderKind = .local
     var syncFolderName: String = "LuZang"
     var googleOAuthClientId: String = ""
     var dropboxClientId: String = ""
@@ -200,7 +200,7 @@ struct AppSettings: Codable {
 
     init(from decoder: Decoder) throws {
         let c = try decoder.container(keyedBy: CodingKeys.self)
-        storageProvider = try c.decodeIfPresent(StorageProviderKind.self, forKey: .storageProvider) ?? .googleDrive
+        storageProvider = try c.decodeIfPresent(StorageProviderKind.self, forKey: .storageProvider) ?? .local
         syncFolderName = try c.decodeIfPresent(String.self, forKey: .syncFolderName) ?? "LuZang"
         googleOAuthClientId = try c.decodeIfPresent(String.self, forKey: .googleOAuthClientId) ?? ""
         dropboxClientId = try c.decodeIfPresent(String.self, forKey: .dropboxClientId) ?? ""

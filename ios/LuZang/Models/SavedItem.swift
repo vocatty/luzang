@@ -216,7 +216,7 @@ enum AppThemeMode: String, Codable, CaseIterable, Identifiable {
 struct AppSettings: Codable {
     var themeMode: AppThemeMode = .lightCream
     var storageProvider: StorageProviderKind = .local
-    var syncFolderName: String = "LuZang"
+    var syncFolderName: String = "Collist"
     var googleOAuthClientId: String = ""
     var dropboxClientId: String = ""
     var onedriveClientId: String = ""
@@ -236,7 +236,8 @@ struct AppSettings: Codable {
         let c = try decoder.container(keyedBy: CodingKeys.self)
         themeMode = try c.decodeIfPresent(AppThemeMode.self, forKey: .themeMode) ?? .lightCream
         storageProvider = try c.decodeIfPresent(StorageProviderKind.self, forKey: .storageProvider) ?? .local
-        syncFolderName = try c.decodeIfPresent(String.self, forKey: .syncFolderName) ?? "LuZang"
+        let rawFolder = try c.decodeIfPresent(String.self, forKey: .syncFolderName) ?? "Collist"
+        syncFolderName = (rawFolder.isEmpty || rawFolder == "LuZang") ? "Collist" : rawFolder
         googleOAuthClientId = try c.decodeIfPresent(String.self, forKey: .googleOAuthClientId) ?? ""
         dropboxClientId = try c.decodeIfPresent(String.self, forKey: .dropboxClientId) ?? ""
         onedriveClientId = try c.decodeIfPresent(String.self, forKey: .onedriveClientId) ?? ""

@@ -1159,7 +1159,7 @@ function renderStorageFields(provider) {
         </div>
         <div class="field-group">
           <label>Google Drive 專屬同步資料夾名稱</label>
-          <input type="text" id="cfgFolderName" value="${esc(st.folderName || "LuZang")}" />
+          <input type="text" id="cfgFolderName" value="${esc(st.folderName || "Collist")}" />
         </div>
       </div>
       <div class="muted-text small">預設方案：會在你的 Google Drive 建立專屬資料夾儲存 library.json 與封存圖片，iOS 與電腦自動互通。</div>
@@ -1187,7 +1187,7 @@ function renderStorageFields(provider) {
         </div>
         <div class="field-group">
           <label>同步資料夾名稱</label>
-          <input type="text" id="cfgFolderName" value="${esc(st.folderName || "LuZang")}" />
+          <input type="text" id="cfgFolderName" value="${esc(st.folderName || "Collist")}" />
         </div>
       </div>
       <div class="two-col">
@@ -1210,7 +1210,7 @@ function renderStorageFields(provider) {
         </div>
         <div class="field-group">
           <label>Dropbox 資料夾名稱</label>
-          <input type="text" id="cfgFolderName" value="${esc(st.folderName || "LuZang")}" />
+          <input type="text" id="cfgFolderName" value="${esc(st.folderName || "Collist")}" />
         </div>
       </div>
     `;
@@ -1223,7 +1223,7 @@ function renderStorageFields(provider) {
         </div>
         <div class="field-group">
           <label>OneDrive 資料夾名稱</label>
-          <input type="text" id="cfgFolderName" value="${esc(st.folderName || "LuZang")}" />
+          <input type="text" id="cfgFolderName" value="${esc(st.folderName || "Collist")}" />
         </div>
       </div>
     `;
@@ -1293,7 +1293,7 @@ function collectSettingsFromModal() {
   const st = { ...state.settings.storage };
   st.provider = document.getElementById("storageProviderSelect").value;
   const val = (id) => document.getElementById(id)?.value?.trim() ?? null;
-  if (val("cfgFolderName") !== null) st.folderName = val("cfgFolderName") || "LuZang";
+  if (val("cfgFolderName") !== null) st.folderName = val("cfgFolderName") || "Collist";
   if (val("cfgGoogleClientId") !== null) st.googleClientId = val("cfgGoogleClientId");
   if (val("cfgIcloudContainer") !== null) st.icloudContainerId = val("cfgIcloudContainer");
   if (val("cfgIcloudToken") !== null) st.icloudApiToken = val("cfgIcloudToken");

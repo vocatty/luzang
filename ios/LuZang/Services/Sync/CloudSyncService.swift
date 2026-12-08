@@ -1,7 +1,7 @@
 import Foundation
 
 /// iOS 可插拔多雲端空間同步服務：
-/// 預設 Google Drive（與電腦 Web 端讀寫相同的 LuZang/library.json），
+/// 預設 Google Drive（與電腦 Web 端讀寫相同的 Collist/library.json），
 /// 可自由切換 Apple iCloud Drive、WebDAV（NAS / Nextcloud / pCloud）、Dropbox、OneDrive、自訂 REST 或純本機。
 actor CloudSyncService {
     struct SyncResult {
@@ -58,7 +58,7 @@ actor CloudSyncService {
         guard !token.isEmpty else {
             throw SyncError.missingCredential("請先在設定頁完成 Google Drive 登入授權或填入 Access Token。")
         }
-        let folderName = settings.syncFolderName.isEmpty ? "LuZang" : settings.syncFolderName
+        let folderName = settings.syncFolderName.isEmpty ? "Collist" : settings.syncFolderName
         let folderId = try await ensureGoogleDriveFolder(name: folderName, token: token)
         let existingId = try await findGoogleDriveFile(folderId: folderId, fileName: "library.json", token: token)
 
@@ -153,7 +153,7 @@ actor CloudSyncService {
         guard let container = FileManager.default.url(forUbiquityContainerIdentifier: nil) else {
             throw SyncError.missingCredential("未偵測到 iCloud Drive 權限，請確認 iPhone 已登入 iCloud 且 Xcode 已啟用 iCloud Capability。")
         }
-        let folder = settings.syncFolderName.isEmpty ? "LuZang" : settings.syncFolderName
+        let folder = settings.syncFolderName.isEmpty ? "Collist" : settings.syncFolderName
         let dir = container.appendingPathComponent("Documents").appendingPathComponent(folder, isDirectory: true)
         try FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true)
         let fileURL = dir.appendingPathComponent("library.json")
@@ -178,7 +178,7 @@ actor CloudSyncService {
         guard !base.isEmpty else {
             throw SyncError.missingCredential("請在設定頁填入 WebDAV 伺服器網址。")
         }
-        let folder = settings.syncFolderName.isEmpty ? "LuZang" : settings.syncFolderName
+        let folder = settings.syncFolderName.isEmpty ? "Collist" : settings.syncFolderName
         let pass = KeychainHelper.load(key: "storage_webdav_password")
         let authHeader = "Basic " + Data("\(settings.webdavUsername):\(pass)".utf8).base64EncodedString()
 
@@ -221,7 +221,7 @@ actor CloudSyncService {
         let token = await OAuthPKCEService.refreshTokenIfNeeded(provider: .dropbox, clientId: settings.dropboxClientId)
             ?? KeychainHelper.load(key: "storage_dropbox_token")
         guard !token.isEmpty else { throw SyncError.missingCredential("請在設定頁完成 Dropbox 登入或填入 Access Token。") }
-        let path = "/\(settings.syncFolderName.isEmpty ? "LuZang" : settings.syncFolderName)/library.json"
+        let path = "/\(settings.syncFolderName.isEmpty ? "Collist" : settings.syncFolderName)/library.json"
 
         var remote = LibraryBundle()
         var dlReq = URLRequest(url: URL(string: "https://content.dropboxapi.com/2/files/download")!)
@@ -252,7 +252,7 @@ actor CloudSyncService {
         let token = await OAuthPKCEService.refreshTokenIfNeeded(provider: .onedrive, clientId: settings.onedriveClientId)
             ?? KeychainHelper.load(key: "storage_onedrive_token")
         guard !token.isEmpty else { throw SyncError.missingCredential("請在設定頁完成 OneDrive 登入或填入 Graph Access Token。") }
-        let folder = settings.syncFolderName.isEmpty ? "LuZang" : settings.syncFolderName
+        let folder = settings.syncFolderName.isEmpty ? "Collist" : settings.syncFolderName
         guard let endpoint = URL(string: "https://graph.microsoft.com/v1.0/me/drive/root:/\(folder)/library.json:/content") else {
             throw SyncError.remoteFailure("OneDrive 路徑格式錯誤")
         }

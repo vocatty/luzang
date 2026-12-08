@@ -75,7 +75,7 @@ export function getDefaultSettings() {
     backendUrl: "",
     storage: {
       provider: "google_drive", // 預設 Google Drive，可自由切換其他雲端空間
-      folderName: "LuZang",
+      folderName: "Collist",
       googleClientId: "",
       icloudContainerId: "",
       icloudApiToken: "",

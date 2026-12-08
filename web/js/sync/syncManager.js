@@ -122,7 +122,7 @@ class GoogleDriveSync {
   }
 
   async sync(localBundle) {
-    const folderName = (this.config.folderName || "LuZang").trim();
+    const folderName = (this.config.folderName || "Collist").trim();
     const folderId = await this.ensureFolder(folderName);
     const existing = await this.findFile(folderId, "library.json");
 
@@ -188,7 +188,7 @@ class WebDavSync {
   async sync(localBundle) {
     const base = (this.config.webdavUrl || "").trim().replace(/\/+$/, "");
     if (!base) throw new Error("請在設定頁填入 WebDAV 伺服器網址（如 https://nas.example/dav）。");
-    const folder = (this.config.folderName || "LuZang").trim();
+    const folder = (this.config.folderName || "Collist").trim();
     const folderUrl = `${base}/${folder}`;
     const fileUrl = `${folderUrl}/library.json`;
 
@@ -223,7 +223,7 @@ class DropboxSync {
   async sync(localBundle) {
     const token = (this.config.dropboxToken || "").trim();
     if (!token) throw new Error("請在設定頁填入 Dropbox Access Token。");
-    const folder = (this.config.folderName || "LuZang").trim();
+    const folder = (this.config.folderName || "Collist").trim();
     const path = `/${folder}/library.json`;
 
     let remoteBundle = { items: [], collections: [], categories: [] };
@@ -262,7 +262,7 @@ class OneDriveSync {
   async sync(localBundle) {
     const token = (this.config.onedriveToken || "").trim();
     if (!token) throw new Error("請在設定頁填入 OneDrive Graph Access Token。");
-    const folder = (this.config.folderName || "LuZang").trim();
+    const folder = (this.config.folderName || "Collist").trim();
     const endpoint = `https://graph.microsoft.com/v1.0/me/drive/root:/${encodeURIComponent(folder)}/library.json:/content`;
 
     let remoteBundle = { items: [], collections: [], categories: [] };
@@ -327,7 +327,7 @@ class ICloudWebSync {
     const apiToken = (this.config.icloudApiToken || "").trim();
     if (!containerId || !apiToken) {
       throw new Error(
-        "Apple iCloud Web 同步需填入 CloudKit Container ID 與 API Token（iPhone 原生 App 可直接使用 iCloud Drive，Mac 亦可直接開啟本機 iCloud Drive 中的 LuZang 資料夾匯入／匯出）。"
+        "Apple iCloud Web 同步需填入 CloudKit Container ID 與 API Token（iPhone 原生 App 可直接使用 iCloud Drive，Mac 亦可直接開啟本機 iCloud Drive 中的 Collist 資料夾匯入／匯出）。"
       );
     }
     const env = this.config.icloudEnvironment || "development";

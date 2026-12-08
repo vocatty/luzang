@@ -584,31 +584,71 @@ actor AIOrganizerService {
     // MARK: - Apple MapKit 免費查證地址與經緯度
 
     func enrichWithMapKit(_ item: SavedItem) async -> SavedItem {
-        let allowed = ["美食餐廳", "旅遊景點", "伴手禮購物", "待分類"].contains(item.category)
+        let allowed = ["美食餐廳", "旅遊景點", "伴手禮購物", "待分類", "其他"].contains(item.category)
         guard allowed else { return item }
-        if item.placeInfo?.latitude != nil && item.placeInfo?.longitude != nil { return item }
 
-        let explicitTarget = item.placeInfo?.address ?? item.souvenirInfo?.whereToBuy ?? item.originalName
-        if explicitTarget == nil && (!item.subItems.isEmpty || item.category == "待分類") { return item }
-        let target = explicitTarget ?? item.title
-        let query = [target, item.city, item.country].compactMap { $0 }.joined(separator: " ")
-        guard !query.trimmingCharacters(in: .whitespaces).isEmpty else { return item }
-
-        let request = MKLocalSearch.Request()
-        request.naturalLanguageQuery = query
-        let search = MKLocalSearch(request: request)
-        guard let response = try? await search.start(), let first = response.mapItems.first else {
+        let existingPlace = item.placeInfo
+        let needsGeo = existingPlace?.latitude == nil || existingPlace?.longitude == nil
+        let needsAddress = (existingPlace?.address ?? "").trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
+        let needsContact = (existingPlace?.contactInfo ?? "").trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
+        let needsName = (item.originalName ?? "").trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
+        guard needsGeo || needsAddress || needsContact || needsName else { return item }
+        if !item.subItems.isEmpty && existingPlace?.address == nil && existingPlace?.contactInfo == nil {
             return item
         }
 
+        // 建立正向（店名／原名）與反向（地址／電話）多組查詢詞
+        var queries: [String] = []
+        let regionSuffix = [item.city, item.country].compactMap { $0 }.joined(separator: " ")
+
+        if let orig = item.originalName?.trimmingCharacters(in: .whitespacesAndNewlines), !orig.isEmpty {
+            queries.append(regionSuffix.isEmpty ? orig : "\(orig) \(regionSuffix)")
+        }
+        let cleanTitle = item.title.trimmingCharacters(in: .whitespacesAndNewlines)
+        if !cleanTitle.isEmpty, !["未命名收藏", "照片／截圖收藏"].contains(cleanTitle) {
+            queries.append(regionSuffix.isEmpty ? cleanTitle : "\(cleanTitle) \(regionSuffix)")
+        }
+        if let addr = existingPlace?.address?.trimmingCharacters(in: .whitespacesAndNewlines), !addr.isEmpty {
+            queries.append(regionSuffix.isEmpty ? addr : "\(addr) \(regionSuffix)")
+        }
+        if let whereToBuy = item.souvenirInfo?.whereToBuy?.trimmingCharacters(in: .whitespacesAndNewlines), !whereToBuy.isEmpty {
+            queries.append(regionSuffix.isEmpty ? whereToBuy : "\(whereToBuy) \(regionSuffix)")
+        }
+        if let contact = existingPlace?.contactInfo?.trimmingCharacters(in: .whitespacesAndNewlines), !contact.isEmpty {
+            let phoneOnly = contact.components(separatedBy: "/").first?.trimmingCharacters(in: .whitespacesAndNewlines) ?? contact
+            if phoneOnly.range(of: #"\d{6,}"#, options: .regularExpression) != nil {
+                queries.append(regionSuffix.isEmpty ? phoneOnly : "\(phoneOnly) \(regionSuffix)")
+                queries.append(phoneOnly)
+            }
+        }
+
+        var seenQueries = Set<String>()
+        let uniqueQueries = queries.filter { !$0.isEmpty && seenQueries.insert($0).inserted }
+        guard !uniqueQueries.isEmpty else { return item }
+
+        var matchedMapItem: MKMapItem?
+        for q in uniqueQueries.prefix(4) {
+            let request = MKLocalSearch.Request()
+            request.naturalLanguageQuery = q
+            let search = MKLocalSearch(request: request)
+            if let response = try? await search.start(), let first = response.mapItems.first {
+                matchedMapItem = first
+                break
+            }
+        }
+        guard let first = matchedMapItem else { return item }
+
         var updated = item
         var place = updated.placeInfo ?? PlaceInfo()
-        let coord = first.placemark.coordinate
-        place.latitude = coord.latitude
-        place.longitude = coord.longitude
-        updated.fieldProvenance["coordinates"] = "verified_supplement"
 
-        if place.address == nil || place.address?.isEmpty == true {
+        if needsGeo {
+            let coord = first.placemark.coordinate
+            place.latitude = coord.latitude
+            place.longitude = coord.longitude
+            updated.fieldProvenance["coordinates"] = "verified_supplement"
+        }
+
+        if needsAddress {
             let parts = [
                 first.placemark.administrativeArea,
                 first.placemark.locality,
@@ -620,6 +660,42 @@ actor AIOrganizerService {
                 updated.fieldProvenance["address"] = "verified_supplement"
             }
         }
+
+        if needsContact {
+            let phone = first.phoneNumber?.trimmingCharacters(in: .whitespacesAndNewlines)
+            let web = first.url?.absoluteString
+            let contactParts = [phone, web].compactMap { $0 }.filter { !$0.isEmpty }
+            if !contactParts.isEmpty {
+                place.contactInfo = contactParts.joined(separator: " / ")
+                updated.fieldProvenance["contactInfo"] = "verified_supplement"
+            }
+        }
+
+        if let poiName = first.name?.trimmingCharacters(in: .whitespacesAndNewlines), !poiName.isEmpty {
+            if needsName {
+                updated.originalName = poiName
+            }
+            if ["未命名收藏", "照片／截圖收藏"].contains(updated.title) || updated.title.count <= 4 {
+                updated.title = poiName
+            }
+        }
+
+        if (updated.country ?? "").isEmpty, let c = first.placemark.country, !c.isEmpty {
+            updated.country = c
+        }
+        if (updated.city ?? "").isEmpty, let city = first.placemark.locality ?? first.placemark.administrativeArea, !city.isEmpty {
+            updated.city = city
+        }
+        if updated.category == "待分類", let poiCat = first.pointOfInterestCategory {
+            if [.restaurant, .cafe, .bakery, .brewery, .winery, .foodMarket].contains(poiCat) {
+                updated.category = "美食餐廳"
+            } else if [.store].contains(poiCat) {
+                updated.category = "伴手禮購物"
+            } else if [.park, .museum, .nationalPark, .beach, .aquarium, .zoo, .theater].contains(poiCat) {
+                updated.category = "旅遊景點"
+            }
+        }
+
         updated.placeInfo = place
         return updated
     }

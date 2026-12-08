@@ -11,8 +11,9 @@ final class LibraryViewModel: ObservableObject {
     @Published var selectedCategory: String? = nil
     @Published var selectedCity: String? = nil
     @Published var selectedCollectionId: String? = nil
+    @Published var onlyNeedsSupplement: Bool = false
     @Published var searchQuery: String = ""
-    @Published var viewAsList: Bool = false
+    @Published var viewAsList: Bool = true
     @Published var isProcessing: Bool = false
     @Published var toastMessage: String? = nil
 
@@ -37,6 +38,7 @@ final class LibraryViewModel: ObservableObject {
         let q = searchQuery.trimmingCharacters(in: .whitespacesAndNewlines)
         return items.filter { item in
             if item.deleted { return false }
+            if onlyNeedsSupplement && item.completeness != "needs_supplement" { return false }
             if let cat = selectedCategory, item.category != cat { return false }
             if let city = selectedCity, item.city != city { return false }
             if let colId = selectedCollectionId, !item.collectionIds.contains(colId) { return false }
@@ -267,6 +269,57 @@ final class LibraryViewModel: ObservableObject {
         items.removeAll { $0.id == id }
         saveToDisk()
         showToast("已刪除卡片")
+    }
+
+    func addCollection(name: String, icon: String = "🧳") {
+        let trimmed = name.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !trimmed.isEmpty else { return }
+        collections.append(TripCollection(name: trimmed, icon: icon))
+        saveToDisk()
+        showToast("已新增行程「\(trimmed)」")
+    }
+
+    func renameCollection(id: String, name: String) {
+        let trimmed = name.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !trimmed.isEmpty, let idx = collections.firstIndex(where: { $0.id == id }) else { return }
+        collections[idx].name = trimmed
+        saveToDisk()
+        showToast("已更新行程名稱")
+    }
+
+    func deleteCollections(at offsets: IndexSet) {
+        let idsToRemove = Set(offsets.map { collections[$0].id })
+        collections.remove(atOffsets: offsets)
+        cleanDeletedCollectionIds(idsToRemove)
+    }
+
+    func deleteCollection(id: String) {
+        collections.removeAll { $0.id == id }
+        cleanDeletedCollectionIds([id])
+    }
+
+    private func cleanDeletedCollectionIds(_ ids: Set<String>) {
+        guard !ids.isEmpty else { return }
+        for idx in items.indices {
+            items[idx].collectionIds.removeAll { ids.contains($0) }
+        }
+        if let sel = selectedCollectionId, ids.contains(sel) {
+            selectedCollectionId = nil
+        }
+        saveToDisk()
+        showToast("已刪除自訂行程資料夾")
+    }
+
+    func handleIncomingURL(_ url: URL) async {
+        guard url.scheme?.lowercased() == "luzang",
+              url.host?.lowercased() == "share",
+              let comps = URLComponents(url: url, resolvingAgainstBaseURL: false) else {
+            return
+        }
+        let sharedUrl = comps.queryItems?.first(where: { $0.name == "url" })?.value
+        let sharedText = comps.queryItems?.first(where: { $0.name == "text" })?.value
+        if (sharedUrl ?? "").isEmpty && (sharedText ?? "").isEmpty { return }
+        await addNewItem(url: sharedUrl, pastedText: sharedText, imagesData: [], collectionIds: [])
     }
 
     func deduplicateNow() {

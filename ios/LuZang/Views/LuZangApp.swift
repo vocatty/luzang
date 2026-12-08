@@ -17,6 +17,9 @@ struct LuZangApp: App {
                         Task { await vm.ingestPendingSharesFromExtension() }
                     }
                 }
+                .onOpenURL { url in
+                    Task { await vm.handleIncomingURL(url) }
+                }
         }
     }
 }

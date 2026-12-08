@@ -40,12 +40,11 @@ final class ShareViewController: UIViewController {
     }
 
     private func processIncomingShare() {
-        guard let containerURL = FileManager.default.containerURL(forSecurityApplicationGroupIdentifier: appGroupId) else {
-            finish(with: "無法存取共享群組，請在 Xcode 確認 App Group 設定。")
-            return
+        let containerURL = FileManager.default.containerURL(forSecurityApplicationGroupIdentifier: appGroupId)
+        let inboxDir = containerURL?.appendingPathComponent("PendingShares", isDirectory: true)
+        if let inboxDir {
+            try? FileManager.default.createDirectory(at: inboxDir, withIntermediateDirectories: true)
         }
-        let inboxDir = containerURL.appendingPathComponent("PendingShares", isDirectory: true)
-        try? FileManager.default.createDirectory(at: inboxDir, withIntermediateDirectories: true)
 
         let items = extensionContext?.inputItems as? [NSExtensionItem] ?? []
         let group = DispatchGroup()
@@ -76,6 +75,7 @@ final class ShareViewController: UIViewController {
                     group.enter()
                     provider.loadItem(forTypeIdentifier: UTType.image.identifier, options: nil) { obj, _ in
                         defer { group.leave() }
+                        guard let inboxDir else { return }
                         var jpegData: Data?
                         if let url = obj as? URL, let raw = try? Data(contentsOf: url), let uiImg = UIImage(data: raw) {
                             jpegData = uiImg.jpegData(compressionQuality: 0.82)
@@ -113,19 +113,49 @@ final class ShareViewController: UIViewController {
         }
 
         group.notify(queue: .main) {
-            let payload: [String: Any] = [
-                "id": UUID().uuidString,
-                "url": capturedURL as Any,
-                "text": capturedTexts.joined(separator: "\n"),
-                "imageFileNames": savedImageFiles,
-                "createdAt": ISO8601DateFormatter().string(from: Date())
-            ]
-            if let jsonData = try? JSONSerialization.data(withJSONObject: payload, options: [.prettyPrinted]) {
-                let target = inboxDir.appendingPathComponent("share_\(UUID().uuidString).json")
-                try? jsonData.write(to: target)
+            let textJoined = capturedTexts.joined(separator: "\n")
+            if let inboxDir {
+                let payload: [String: Any] = [
+                    "id": UUID().uuidString,
+                    "url": capturedURL as Any,
+                    "text": textJoined,
+                    "imageFileNames": savedImageFiles,
+                    "createdAt": ISO8601DateFormatter().string(from: Date())
+                ]
+                if let jsonData = try? JSONSerialization.data(withJSONObject: payload, options: [.prettyPrinted]) {
+                    let target = inboxDir.appendingPathComponent("share_\(UUID().uuidString).json")
+                    try? jsonData.write(to: target)
+                }
+                self.finish(with: "✅ 已收入旅藏！下次開啟 App 將自動分類、保留原圖並去重。")
+            } else {
+                self.openMainAppFallback(url: capturedURL, text: textJoined)
             }
-            self.finish(with: "✅ 已收入旅藏！下次開啟 App 將自動分類、保留原圖並去重。")
         }
+    }
+
+    private func openMainAppFallback(url: String?, text: String) {
+        var comps = URLComponents()
+        comps.scheme = "luzang"
+        comps.host = "share"
+        var items: [URLQueryItem] = []
+        if let url, !url.isEmpty { items.append(URLQueryItem(name: "url", value: url)) }
+        if !text.isEmpty { items.append(URLQueryItem(name: "text", value: String(text.prefix(1500)))) }
+        comps.queryItems = items
+
+        guard let deepLink = comps.url else {
+            finish(with: "無法建立分享連結，請改由旅藏內頁貼上。")
+            return
+        }
+        var responder: UIResponder? = self
+        while let r = responder {
+            if let app = r as? UIApplication {
+                app.open(deepLink, options: [:], completionHandler: nil)
+                finish(with: "✅ 已透過快速通道傳送至旅藏！")
+                return
+            }
+            responder = r.next
+        }
+        finish(with: "⚠️ 免費自簽憑證未啟用 App Group，請改用旅藏內頁「＋」貼上連結。")
     }
 
     private func finish(with message: String) {

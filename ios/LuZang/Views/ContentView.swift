@@ -3,7 +3,12 @@ import SwiftUI
 struct ContentView: View {
     @EnvironmentObject var vm: LibraryViewModel
     @State private var showAddSheet = false
-    @State private var selectedItem: SavedItem? = nil
+    @State private var showSidebar = false
+    @State private var selectedItem: SavedItem?
+    @State private var showNewCollectionAlert = false
+    @State private var newCollectionName = ""
+    @State private var renamingCollection: TripCollection?
+    @State private var renameCollectionName = ""
 
     private let gridColumns = [
         GridItem(.flexible(), spacing: 12),
@@ -11,28 +16,41 @@ struct ContentView: View {
     ]
 
     var body: some View {
-        TabView {
-            libraryTab
-                .tabItem {
-                    Label("收藏庫", systemImage: "square.grid.2x2.fill")
-                }
+        ZStack(alignment: .leading) {
+            TabView {
+                libraryTab
+                    .tabItem {
+                        Label("收藏庫", systemImage: "square.grid.2x2.fill")
+                    }
 
-            MapExplorerView(onSelectItem: { selectedItem = $0 })
-                .tabItem {
-                    Label("地圖導航", systemImage: "map.fill")
-                }
+                MapExplorerView(onSelectItem: { selectedItem = $0 })
+                    .tabItem {
+                        Label("地圖導航", systemImage: "map.fill")
+                    }
 
-            collectionsTab
-                .tabItem {
-                    Label("行程資料夾", systemImage: "folder.fill")
-                }
+                collectionsTab
+                    .tabItem {
+                        Label("行程資料夾", systemImage: "folder.fill")
+                    }
 
-            SettingsView()
-                .tabItem {
-                    Label("設定", systemImage: "gearshape.fill")
-                }
+                SettingsView()
+                    .tabItem {
+                        Label("設定", systemImage: "gearshape.fill")
+                    }
+            }
+            .tint(Color(red: 0.85, green: 0.42, blue: 0.26))
+
+            if showSidebar {
+                Color.black.opacity(0.35)
+                    .ignoresSafeArea()
+                    .onTapGesture {
+                        withAnimation(.easeOut(duration: 0.22)) { showSidebar = false }
+                    }
+                sidebarDrawer
+                    .transition(.move(edge: .leading))
+            }
         }
-        .tint(Color(red: 0.85, green: 0.42, blue: 0.26))
+        .animation(.easeOut(duration: 0.22), value: showSidebar)
         .sheet(isPresented: $showAddSheet) {
             AddItemView()
                 .environmentObject(vm)
@@ -139,10 +157,17 @@ struct ContentView: View {
             .toolbar {
                 ToolbarItemGroup(placement: .topBarLeading) {
                     Button {
+                        withAnimation(.easeOut(duration: 0.22)) { showSidebar.toggle() }
+                    } label: {
+                        Image(systemName: "line.3.horizontal")
+                    }
+                    .accessibilityLabel("開啟側邊欄選單")
+                    Button {
                         vm.viewAsList.toggle()
                     } label: {
-                        Image(systemName: vm.viewAsList ? "square.grid.2x2" : "list.bullet")
+                        Image(systemName: vm.viewAsList ? "rectangle.grid.1x2" : "square.grid.2x2")
                     }
+                    .accessibilityLabel("切換單欄大卡片或雙欄格狀")
                     Button {
                         vm.deduplicateNow()
                     } label: {
@@ -192,18 +217,250 @@ struct ContentView: View {
                                 .foregroundStyle(.secondary)
                         }
                     }
+                    .swipeActions(edge: .trailing, allowsFullSwipe: true) {
+                        Button(role: .destructive) {
+                            vm.deleteCollection(id: col.id)
+                        } label: {
+                            Label("刪除", systemImage: "trash")
+                        }
+                        Button {
+                            renamingCollection = col
+                            renameCollectionName = col.name
+                        } label: {
+                            Label("改名", systemImage: "pencil")
+                        }
+                        .tint(.indigo)
+                    }
+                    .contextMenu {
+                        Button {
+                            renamingCollection = col
+                            renameCollectionName = col.name
+                        } label: {
+                            Label("重新命名", systemImage: "pencil")
+                        }
+                        Button(role: .destructive) {
+                            vm.deleteCollection(id: col.id)
+                        } label: {
+                            Label("刪除資料夾", systemImage: "trash")
+                        }
+                    }
+                }
+                .onDelete { offsets in
+                    vm.deleteCollections(at: offsets)
                 }
             }
             .navigationTitle("自訂行程資料夾")
             .toolbar {
+                ToolbarItem(placement: .topBarLeading) {
+                    if !vm.collections.isEmpty {
+                        EditButton()
+                    }
+                }
                 ToolbarItem(placement: .topBarTrailing) {
                     Button("＋ 新增行程") {
-                        let newCol = TripCollection(name: "新行程 \(vm.collections.count + 1)", icon: "🧳")
-                        vm.collections.append(newCol)
-                        vm.saveToDisk()
+                        newCollectionName = ""
+                        showNewCollectionAlert = true
                     }
                 }
             }
+            .alert("新增自訂行程", isPresented: $showNewCollectionAlert) {
+                TextField("例如：東京 2027 春季", text: $newCollectionName)
+                Button("取消", role: .cancel) {}
+                Button("建立") {
+                    let name = newCollectionName.trimmingCharacters(in: .whitespacesAndNewlines)
+                    vm.addCollection(name: name.isEmpty ? "新行程 \(vm.collections.count + 1)" : name)
+                }
+            }
+            .alert("重新命名行程", isPresented: Binding(
+                get: { renamingCollection != nil },
+                set: { if !$0 { renamingCollection = nil } }
+            )) {
+                TextField("行程名稱", text: $renameCollectionName)
+                Button("取消", role: .cancel) { renamingCollection = nil }
+                Button("儲存") {
+                    if let col = renamingCollection {
+                        vm.renameCollection(id: col.id, name: renameCollectionName)
+                    }
+                    renamingCollection = nil
+                }
+            }
+        }
+    }
+
+    private var sidebarDrawer: some View {
+        VStack(alignment: .leading, spacing: 0) {
+            HStack {
+                VStack(alignment: .leading, spacing: 2) {
+                    Text("旅藏 LuZang")
+                        .font(.title3.weight(.bold))
+                    Text("共 \(vm.items.filter { !$0.deleted }.count) 筆收藏")
+                        .font(.caption)
+                        .foregroundStyle(.secondary)
+                }
+                Spacer()
+                Button {
+                    withAnimation(.easeOut(duration: 0.2)) { showSidebar = false }
+                } label: {
+                    Image(systemName: "xmark.circle.fill")
+                        .font(.title3)
+                        .foregroundStyle(.secondary)
+                }
+            }
+            .padding(.horizontal, 16)
+            .padding(.top, 16)
+            .padding(.bottom, 12)
+
+            Divider()
+
+            ScrollView {
+                VStack(alignment: .leading, spacing: 18) {
+                    VStack(alignment: .leading, spacing: 4) {
+                        sidebarSectionTitle("快速檢視")
+                        sidebarRow(
+                            icon: "sparkles",
+                            title: "全部收藏",
+                            count: vm.items.filter { !$0.deleted }.count,
+                            active: vm.selectedCategory == nil && vm.selectedCity == nil && vm.selectedCollectionId == nil && !vm.onlyNeedsSupplement
+                        ) {
+                            vm.selectedCategory = nil
+                            vm.selectedCity = nil
+                            vm.selectedCollectionId = nil
+                            vm.onlyNeedsSupplement = false
+                            showSidebar = false
+                        }
+                        sidebarRow(
+                            icon: "exclamationmark.circle",
+                            title: "待補充資料",
+                            count: vm.items.filter { !$0.deleted && $0.completeness == "needs_supplement" }.count,
+                            active: vm.onlyNeedsSupplement
+                        ) {
+                            vm.onlyNeedsSupplement = true
+                            vm.selectedCategory = nil
+                            vm.selectedCity = nil
+                            vm.selectedCollectionId = nil
+                            showSidebar = false
+                        }
+                    }
+
+                    VStack(alignment: .leading, spacing: 4) {
+                        sidebarSectionTitle("智慧分類")
+                        ForEach(vm.categories, id: \.self) { cat in
+                            let count = vm.items.filter { !$0.deleted && $0.category == cat }.count
+                            sidebarRow(
+                                icon: nil,
+                                emoji: AppConstants.categoryIcon(cat),
+                                title: cat,
+                                count: count,
+                                active: vm.selectedCategory == cat && !vm.onlyNeedsSupplement
+                            ) {
+                                vm.onlyNeedsSupplement = false
+                                vm.selectedCategory = (vm.selectedCategory == cat) ? nil : cat
+                                showSidebar = false
+                            }
+                        }
+                    }
+
+                    if !vm.availableCities.isEmpty {
+                        VStack(alignment: .leading, spacing: 4) {
+                            sidebarSectionTitle("城市篩選")
+                            ForEach(vm.availableCities, id: \.self) { city in
+                                let count = vm.items.filter { !$0.deleted && $0.city == city }.count
+                                sidebarRow(
+                                    icon: "mappin.and.ellipse",
+                                    title: city,
+                                    count: count,
+                                    active: vm.selectedCity == city
+                                ) {
+                                    vm.selectedCity = (vm.selectedCity == city) ? nil : city
+                                    showSidebar = false
+                                }
+                            }
+                        }
+                    }
+
+                    VStack(alignment: .leading, spacing: 4) {
+                        HStack {
+                            sidebarSectionTitle("自訂行程資料夾")
+                            Spacer()
+                            Button {
+                                newCollectionName = ""
+                                showNewCollectionAlert = true
+                            } label: {
+                                Image(systemName: "plus.circle")
+                                    .font(.subheadline)
+                            }
+                        }
+                        ForEach(vm.collections) { col in
+                            let count = vm.items.filter { !$0.deleted && $0.collectionIds.contains(col.id) }.count
+                            HStack(spacing: 4) {
+                                sidebarRow(
+                                    icon: nil,
+                                    emoji: col.icon,
+                                    title: col.name,
+                                    count: count,
+                                    active: vm.selectedCollectionId == col.id
+                                ) {
+                                    vm.selectedCollectionId = (vm.selectedCollectionId == col.id) ? nil : col.id
+                                    showSidebar = false
+                                }
+                                Button {
+                                    vm.deleteCollection(id: col.id)
+                                } label: {
+                                    Image(systemName: "trash")
+                                        .font(.caption)
+                                        .foregroundStyle(.red.opacity(0.8))
+                                        .padding(6)
+                                }
+                            }
+                        }
+                    }
+                }
+                .padding(14)
+            }
+        }
+        .frame(width: 280)
+        .frame(maxHeight: .infinity)
+        .background(.regularMaterial)
+        .shadow(color: .black.opacity(0.2), radius: 12, x: 4, y: 0)
+    }
+
+    private func sidebarSectionTitle(_ title: String) -> some View {
+        Text(title)
+            .font(.caption.weight(.bold))
+            .foregroundStyle(.secondary)
+            .padding(.horizontal, 8)
+            .padding(.bottom, 2)
+    }
+
+    private func sidebarRow(
+        icon: String?,
+        emoji: String? = nil,
+        title: String,
+        count: Int,
+        active: Bool,
+        action: @escaping () -> Void
+    ) -> some View {
+        Button(action: action) {
+            HStack(spacing: 10) {
+                if let emoji {
+                    Text(emoji).font(.subheadline)
+                } else if let icon {
+                    Image(systemName: icon)
+                        .font(.subheadline)
+                        .frame(width: 18)
+                }
+                Text(title)
+                    .font(.subheadline.weight(active ? .bold : .regular))
+                    .lineLimit(1)
+                Spacer()
+                Text("\(count)")
+                    .font(.caption.weight(.semibold))
+                    .foregroundStyle(active ? Color.accentColor : .secondary)
+            }
+            .padding(.horizontal, 10)
+            .padding(.vertical, 8)
+            .background(active ? Color.accentColor.opacity(0.14) : Color.clear, in: RoundedRectangle(cornerRadius: 10))
+            .foregroundStyle(active ? Color.accentColor : .primary)
         }
     }
 
@@ -275,7 +532,7 @@ struct ItemCardView: View {
                 }
 
                 Text(item.title)
-                    .font(.subheadline.weight(.bold))
+                    .font(listMode ? .headline : .subheadline.weight(.bold))
                     .lineLimit(2)
 
                 if let orig = item.originalName, !orig.isEmpty {
@@ -285,8 +542,8 @@ struct ItemCardView: View {
                         .lineLimit(1)
                 }
 
-                Text(item.detailedGuide)
-                    .font(.caption)
+                Text(plainPreview(item.detailedGuide))
+                    .font(listMode ? .subheadline : .caption)
                     .foregroundStyle(.secondary)
                     .lineLimit(listMode ? 3 : 2)
 
@@ -313,6 +570,14 @@ struct ItemCardView: View {
             RoundedRectangle(cornerRadius: 16, style: .continuous)
                 .stroke(Color(.separator).opacity(0.4), lineWidth: 0.6)
         )
+    }
+
+    private func plainPreview(_ text: String) -> String {
+        text
+            .replacingOccurrences(of: #"#{1,4}\s*"#, with: "", options: .regularExpression)
+            .replacingOccurrences(of: "**", with: "")
+            .replacingOccurrences(of: "\n", with: " ")
+            .trimmingCharacters(in: .whitespacesAndNewlines)
     }
 
     private func firstUIImage(_ item: SavedItem) -> UIImage? {

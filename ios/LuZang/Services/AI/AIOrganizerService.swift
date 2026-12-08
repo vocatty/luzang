@@ -14,14 +14,15 @@ import FoundationModels
 /// 3) 商品與店家照片 100% 保留原圖，不強制硬翻商品或店家原名，避免語意失真
 actor AIOrganizerService {
     private let systemPrompt = """
-    你是「旅藏（Collist）」的精簡防失效整理助手。
+    你是「旅藏（Collist）」的精簡整理助手。
     規則：
-    1. 介面與重點使用台灣繁體中文，日／韓／英品牌、店名與商品名請保留原文於 originalName。
-    2. category 優先歸類為「美食餐廳」、「旅遊景點」、「伴手禮購物」三者之一；若明顯屬於其他類型（如「食譜料理」、「住宿飯店」）可建立精準分類，絕對不要使用「影音文章」。
-    3. 務必盡可能辨識國家（country）與城市（city），即使貼文資訊不多也要先標出國家。
-    4. 採「精簡條列版」：detailedGuide 只寫 3～5 條精簡核心重點（每條一句話，不要冗長介紹）；實用細節填入 placeInfo / souvenirInfo（地址、時間、價位、付款方式、限定季節），沒提一律填 null，嚴禁捏造。
-    5. 若介紹 2 個以上不同店家／商品，拆解填入 subItems 陣列並去重。
-    6. 只輸出合法 JSON 物件，欄位對齊 title, originalName, category, country, city, area, tags, detailedGuide, highlights, warnings, placeInfo, souvenirInfo, subItems。
+    1. 不需要輸出瀏覽次數、按讚數、評論數、資料來源平台或 AI 引擎名稱等不重要資訊。
+    2. 日／韓／英／越店名與商品名請保留原文於 originalName（不強制硬翻），介面說明用台灣繁體中文。
+    3. category 優先歸類為「美食餐廳」、「旅遊景點」、「伴手禮購物」三者之一；其他精準分類可動態建立，不要使用「影音文章」。
+    4. detailedGuide「核心重點」最上方請優先列出：店名（保留原文）、聯絡方式（電話／Email／IG／LINE，有就寫）、營業時間，其餘只補 1～3 句精簡重點，詳細內容留給原文備份即可。
+    5. 嚴禁捏造地址、聯絡方式、營業時間、價位、付款方式或限定季節；來源沒提一律填 null。聯絡方式可填入 placeInfo.contactInfo。
+    6. 若介紹 2 個以上不同店家／商品，拆解填入 subItems 陣列並去重。
+    7. 只輸出合法 JSON 物件，欄位對齊 title, originalName, category, country, city, area, tags, detailedGuide, highlights, warnings, placeInfo, souvenirInfo, subItems。
     """
 
     func organize(
@@ -763,6 +764,7 @@ actor AIOrganizerService {
             ?? firstRegexMatch(in: combinedText, pattern: #"((?:春|夏|秋|冬|櫻花|楓葉|草莓|期間|季節|數量)限定[^\n，,。)）;；]*)"#)
         let address = firstRegexMatch(in: combinedText, pattern: #"(?:地址|住所|地點)[：:]\s*([^\n]+)"#)
         let hours = firstRegexMatch(in: combinedText, pattern: #"(?:營業時間|開放時間)[：:]\s*([^\n]+)"#)
+        let contact = extractContactInfo(from: combinedText, author: nil)
         let price = firstRegexMatch(in: combinedText, pattern: #"(?:價位|售價|價格|門票)[：:]\s*([^\n]+)"#)
         let subItems = extractSubItems(from: combinedText, defaultCategory: category, defaultCity: detectedCity)
 
@@ -795,17 +797,24 @@ actor AIOrganizerService {
             if warnings.count >= 4 { break }
         }
 
-        // 方案 1：精簡條列版（只保留核心重點條列與子項目清單，不塞冗長文章）
+        // 方案 1：精簡條列版（最上方優先列出：店名原文、聯絡方式、營業時間；過濾瀏覽數與來源雜訊）
         var guideLines: [String] = []
+        let storeDisplay = originalName ?? title
+        guideLines.append("- **店名／名稱**：\(storeDisplay)")
+        if let contact {
+            guideLines.append("- **聯絡方式**：\(contact)")
+        }
+        if let hours {
+            guideLines.append("- **營業時間**：\(hours)")
+        }
         if !subItems.isEmpty {
             guideLines.append("合輯收錄（\(subItems.count) 項）：")
             guideLines.append(contentsOf: subItems.prefix(8).map { "- **\($0.title)**：\($0.summary)" })
         } else if !highlights.isEmpty {
-            guideLines.append(contentsOf: highlights.prefix(5).map { "- \($0)" })
+            let extra = highlights.prefix(3).filter { !$0.contains(storeDisplay) }
+            guideLines.append(contentsOf: extra.map { "- \($0)" })
         } else if combinedText.isEmpty {
-            guideLines.append("- 來源受限暫無文字，可點擊「補件」貼上重點或截圖。")
-        } else {
-            guideLines.append("- \(title)")
+            guideLines.append("- 來源文字較少，可點「補件」貼上貼文或截圖。")
         }
         let guide = guideLines.joined(separator: "\n")
         let compactArchive = combinedText.isEmpty ? nil : String(combinedText.prefix(800))
@@ -813,6 +822,7 @@ actor AIOrganizerService {
         var provenance: [String: String] = [:]
         if address != nil { provenance["address"] = "original" }
         if hours != nil { provenance["openingHours"] = "original" }
+        if contact != nil { provenance["contactInfo"] = "original" }
         if price != nil { provenance["priceRange"] = "original" }
         if payment != nil { provenance["paymentMethods"] = "original" }
         if seasonal != nil { provenance["seasonalNote"] = "original" }
@@ -820,6 +830,7 @@ actor AIOrganizerService {
         let placeInfo = PlaceInfo(
             address: address,
             openingHours: hours,
+            contactInfo: contact,
             priceRange: price,
             paymentMethods: payment,
             seasonalNote: seasonal
@@ -874,10 +885,32 @@ actor AIOrganizerService {
         return (places, orgs)
     }
 
+    private func extractContactInfo(from text: String, author: String?) -> String? {
+        var contacts: [String] = []
+        if let explicit = firstRegexMatch(in: text, pattern: #"(?:電話|TEL|Phone|聯絡方式|聯繫|Email|Mail|LINE|IG|Instagram|官網)[：:]\s*([^\n]{3,60})"#) {
+            contacts.append(explicit)
+        }
+        if let email = firstRegexMatch(in: text, pattern: #"([A-Za-z0-9._%+-]+@[A-Za-z0-9.-]+\.[A-Za-z]{2,})"#),
+           !contacts.contains(where: { $0.contains(email) }) {
+            contacts.append(email)
+        }
+        if let phone = firstRegexMatch(in: text, pattern: #"(\+?\d{1,4}[-\s]?\d{1,4}[-\s]?\d{3,4}[-\s]?\d{3,4})"#),
+           phone.filter({ $0.isNumber }).count >= 8,
+           !contacts.contains(where: { $0.contains(phone) }) {
+            contacts.append(phone)
+        }
+        if let author, !author.isEmpty, contacts.isEmpty {
+            contacts.append(author)
+        }
+        return contacts.isEmpty ? nil : contacts.prefix(2).joined(separator: " / ")
+    }
+
     private func cleanSocialTitle(_ raw: String) -> String {
         var s = raw.trimmingCharacters(in: .whitespacesAndNewlines)
-        // 移除 IG / Threads / FB / TikTok / YouTube 等平台樣板前綴與後綴
+        // 移除按讚數／留言數／觀看次數與 IG / Threads / FB / TikTok / YouTube 樣板前後綴
         let prefixPatterns = [
+            #"^[\d,\.]+\s*(?:likes?|comments?|views?|次觀看|個讚)[,\s·•-]*"#,
+            #"^[\d,\.]+\s*(?:likes?|comments?|views?|次觀看|個讚)[,\s·•-]*"#,
             #"^[^:：]{1,40}(?:在\s*Instagram|on\s*Instagram|在\s*Facebook|on\s*Facebook)[：:]\s*[「"']?"#,
             #"^(?:Threads\s*上的|[^|｜]+on\s*Threads)[：:\s]*"#
         ]

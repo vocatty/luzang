@@ -29,6 +29,7 @@ struct PlaceInfo: Codable, Equatable {
     var longitude: Double?
     var openingHours: String?
     var closedDays: String?
+    var contactInfo: String?
     var priceRange: String?
     var paymentMethods: String?
     var seasonalNote: String?

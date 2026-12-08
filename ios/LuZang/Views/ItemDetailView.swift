@@ -12,6 +12,8 @@ struct ItemDetailView: View {
     @State private var draftOriginalName = ""
     @State private var draftGuide = ""
     @State private var draftAddress = ""
+    @State private var draftContact = ""
+    @State private var draftHours = ""
     @State private var draftPayment = ""
     @State private var draftSeasonal = ""
 
@@ -175,9 +177,10 @@ struct ItemDetailView: View {
                     }
                 }
 
-                // 結構化關鍵資訊卡片（含付款方式、限定期間、來源標註）
+                // 結構化關鍵資訊卡片（含聯絡方式、營業時間、付款方式、限定期間、來源標註）
                 VStack(alignment: .leading, spacing: 8) {
                     infoRow("📍 地址／購買處", item.placeInfo?.address ?? item.souvenirInfo?.whereToBuy, prov: item.fieldProvenance["address"])
+                    infoRow("📞 聯絡方式", item.placeInfo?.contactInfo, prov: item.fieldProvenance["contactInfo"], allowCopy: true)
                     infoRow("🚉 交通車站", item.placeInfo?.nearestStation)
                     infoRow("⏰ 營業時間", item.placeInfo?.openingHours, prov: item.fieldProvenance["openingHours"])
                     infoRow("💴 價位／退稅", item.placeInfo?.priceRange ?? item.souvenirInfo?.priceAndTaxFree)
@@ -264,8 +267,10 @@ struct ItemDetailView: View {
                 }
                 TextField("原文店名／商品原名（不強制硬翻）", text: $draftOriginalName)
             }
-            Section("地點、付款與季節") {
+            Section("地點、聯絡、營業與付款") {
                 TextField("地址／購買地點", text: $draftAddress)
+                TextField("聯絡方式（電話 / Email / IG / LINE）", text: $draftContact)
+                TextField("營業時間", text: $draftHours)
                 TextField("付款方式（現金／刷卡／電子支付）", text: $draftPayment)
                 TextField("適合季節／限定期間", text: $draftSeasonal)
             }
@@ -281,16 +286,22 @@ struct ItemDetailView: View {
         draftOriginalName = item.originalName ?? ""
         draftGuide = item.detailedGuide
         draftAddress = item.placeInfo?.address ?? item.souvenirInfo?.whereToBuy ?? ""
+        draftContact = item.placeInfo?.contactInfo ?? ""
+        draftHours = item.placeInfo?.openingHours ?? ""
         draftPayment = item.placeInfo?.paymentMethods ?? item.souvenirInfo?.paymentMethods ?? ""
         draftSeasonal = item.placeInfo?.seasonalNote ?? item.souvenirInfo?.seasonalNote ?? ""
     }
 
     private func saveEdits(_ item: SavedItem) {
         let prevAddr = (item.placeInfo?.address ?? item.souvenirInfo?.whereToBuy ?? "").trimmingCharacters(in: .whitespacesAndNewlines)
+        let prevContact = (item.placeInfo?.contactInfo ?? "").trimmingCharacters(in: .whitespacesAndNewlines)
+        let prevHours = (item.placeInfo?.openingHours ?? "").trimmingCharacters(in: .whitespacesAndNewlines)
         let prevPay = (item.placeInfo?.paymentMethods ?? item.souvenirInfo?.paymentMethods ?? "").trimmingCharacters(in: .whitespacesAndNewlines)
         let prevSeason = (item.placeInfo?.seasonalNote ?? item.souvenirInfo?.seasonalNote ?? "").trimmingCharacters(in: .whitespacesAndNewlines)
 
         let nextAddr = draftAddress.trimmingCharacters(in: .whitespacesAndNewlines)
+        let nextContact = draftContact.trimmingCharacters(in: .whitespacesAndNewlines)
+        let nextHours = draftHours.trimmingCharacters(in: .whitespacesAndNewlines)
         let nextPay = draftPayment.trimmingCharacters(in: .whitespacesAndNewlines)
         let nextSeason = draftSeasonal.trimmingCharacters(in: .whitespacesAndNewlines)
 
@@ -301,6 +312,8 @@ struct ItemDetailView: View {
         copy.detailedGuide = draftGuide
         var place = copy.placeInfo ?? PlaceInfo()
         place.address = nextAddr.isEmpty ? nil : nextAddr
+        place.contactInfo = nextContact.isEmpty ? nil : nextContact
+        place.openingHours = nextHours.isEmpty ? nil : nextHours
         place.paymentMethods = nextPay.isEmpty ? nil : nextPay
         place.seasonalNote = nextSeason.isEmpty ? nil : nextSeason
         copy.placeInfo = place
@@ -314,6 +327,14 @@ struct ItemDetailView: View {
         if nextAddr != prevAddr {
             if nextAddr.isEmpty { copy.fieldProvenance.removeValue(forKey: "address") }
             else { copy.fieldProvenance["address"] = "user_edited" }
+        }
+        if nextContact != prevContact {
+            if nextContact.isEmpty { copy.fieldProvenance.removeValue(forKey: "contactInfo") }
+            else { copy.fieldProvenance["contactInfo"] = "user_edited" }
+        }
+        if nextHours != prevHours {
+            if nextHours.isEmpty { copy.fieldProvenance.removeValue(forKey: "openingHours") }
+            else { copy.fieldProvenance["openingHours"] = "user_edited" }
         }
         if nextPay != prevPay {
             if nextPay.isEmpty { copy.fieldProvenance.removeValue(forKey: "paymentMethods") }
@@ -362,19 +383,26 @@ struct ItemDetailView: View {
     }
 
     @ViewBuilder
-    private func infoRow(_ label: String, _ value: String?, prov: String? = nil) -> some View {
+    private func infoRow(_ label: String, _ value: String?, prov: String? = nil, allowCopy: Bool = false) -> some View {
         if let value, !value.isEmpty {
             VStack(alignment: .leading, spacing: 3) {
                 HStack {
                     Text(label).font(.caption.weight(.bold)).foregroundStyle(.secondary)
                     Spacer()
+                    if allowCopy {
+                        Button("複製") {
+                            UIPasteboard.general.string = value
+                            vm.showToast("已複製 \(label)")
+                        }
+                        .font(.caption2)
+                    }
                     if prov == "verified_supplement" {
                         Text("地圖查證補充").font(.caption2).foregroundStyle(.indigo)
                     } else if prov == "user_edited" {
                         Text("手動編輯").font(.caption2).foregroundStyle(.green)
                     }
                 }
-                Text(value).font(.subheadline)
+                Text(value).font(.subheadline).textSelection(.enabled)
             }
             .padding(10)
             .frame(maxWidth: .infinity, alignment: .leading)

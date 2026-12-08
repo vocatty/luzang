@@ -630,13 +630,15 @@ actor AIOrganizerService {
         guard !uniqueQueries.isEmpty else { return item }
 
         var matchedMapItem: MKMapItem?
-        for q in uniqueQueries.prefix(4) {
+        for q in uniqueQueries.prefix(5) {
             let request = MKLocalSearch.Request()
             request.naturalLanguageQuery = q
             let search = MKLocalSearch(request: request)
-            if let response = try? await search.start(), let first = response.mapItems.first {
-                matchedMapItem = first
-                break
+            if let response = try? await search.start(), !response.mapItems.isEmpty {
+                if let best = selectBestMapItem(from: Array(response.mapItems.prefix(5)), item: item) {
+                    matchedMapItem = best
+                    break
+                }
             }
         }
         guard let first = matchedMapItem else { return item }
@@ -708,6 +710,52 @@ actor AIOrganizerService {
 
         updated.placeInfo = place
         return updated
+    }
+
+    private func selectBestMapItem(from candidates: [MKMapItem], item: SavedItem) -> MKMapItem? {
+        let knownCountry = (item.country ?? "").trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
+        let knownCity = (item.city ?? "").trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
+        let knownPhoneDigits = (item.placeInfo?.contactInfo ?? "").filter { $0.isNumber }
+        let knownAddress = (item.placeInfo?.address ?? "").trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
+
+        var bestItem: MKMapItem?
+        var bestScore = Int.min
+
+        for cand in candidates {
+            var score = 0
+            let candCountry = (cand.placemark.country ?? "").lowercased()
+            let candCity = (cand.placemark.locality ?? cand.placemark.administrativeArea ?? "").lowercased()
+            let candPhoneDigits = (cand.phoneNumber ?? "").filter { $0.isNumber }
+            let candStreet = (cand.placemark.thoroughfare ?? "").lowercased()
+
+            if !knownCountry.isEmpty && !candCountry.isEmpty {
+                if candCountry.contains(knownCountry) || knownCountry.contains(candCountry) {
+                    score += 3
+                } else {
+                    score -= 4
+                }
+            }
+            if !knownCity.isEmpty && !candCity.isEmpty {
+                if candCity.contains(knownCity) || knownCity.contains(candCity) {
+                    score += 2
+                }
+            }
+            if knownPhoneDigits.count >= 6 && candPhoneDigits.count >= 6 {
+                if knownPhoneDigits.suffix(6) == candPhoneDigits.suffix(6) {
+                    score += 6
+                }
+            }
+            if !knownAddress.isEmpty && !candStreet.isEmpty && knownAddress.contains(candStreet) {
+                score += 3
+            }
+            if cand.name != nil { score += 1 }
+
+            if score > bestScore {
+                bestScore = score
+                bestItem = cand
+            }
+        }
+        return bestScore >= 0 ? bestItem : nil
     }
 
     // MARK: - Helpers

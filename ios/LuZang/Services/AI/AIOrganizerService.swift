@@ -23,8 +23,9 @@ actor AIOrganizerService {
     3. category 優先歸類為「美食餐廳」、「旅遊景點」、「伴手禮購物」三者之一；其他精準分類可動態建立，不要使用「影音文章」。
     4. detailedGuide「核心重點」最上方請優先列出：店名（保留原文）、聯絡方式（電話／Email／IG／LINE，有就寫）、營業時間，其餘只補 1～3 句精簡重點，詳細內容留給原文備份即可。
     5. 嚴禁捏造地址、聯絡方式、營業時間、價位、付款方式或限定季節；來源沒提一律填 null。聯絡方式可填入 placeInfo.contactInfo。
-    6. 若內容介紹 2 個以上不同品牌店家，或同品牌但不同地址／不同分店，請拆解填入 subItems 陣列並去重；若是同一家店內的多道必點菜色或多款伴手禮商品，請勿拆進 subItems，直接寫入同一張主卡片即可。
-    7. 只輸出合法 JSON 物件，欄位對齊 title, originalName, category, country, city, area, tags, detailedGuide, highlights, warnings, placeInfo, souvenirInfo, subItems。
+    6. 若素材來自手機截圖 OCR，務必忽略手機狀態列時間（如 14:13）、電量百分比、瀏覽次數及社群介面字詞（串文、最相關、查看動態、回覆），切勿誤判為店名。
+    7. 若內容介紹 2 個以上不同品牌店家，或同品牌但不同地址／不同分店，請拆解填入 subItems 陣列並去重；若是同一家店內的多道必點菜色或多款伴手禮商品，請勿拆進 subItems，直接寫入同一張主卡片即可。
+    8. 只輸出合法 JSON 物件，欄位對齊 title, originalName, category, country, city, area, tags, detailedGuide, highlights, warnings, placeInfo, souvenirInfo, subItems。
     """
 
     func organizeAll(
@@ -1129,12 +1130,32 @@ actor AIOrganizerService {
             }
         }
 
-        let firstLine = combinedText.split(separator: "\n").map(String.init).first(where: { !$0.hasPrefix("【") && !$0.isEmpty })
-        let rawTitle = webTitle ?? firstLine.map { String($0.prefix(60)) } ?? (archivedImages.isEmpty ? (url ?? "未命名收藏") : "照片／截圖收藏")
+        let meaningfulLines = combinedText
+            .split(separator: "\n")
+            .map { $0.trimmingCharacters(in: .whitespacesAndNewlines) }
+            .filter { !$0.isEmpty && !isScreenshotNoiseLine($0) }
+
+        let storeHintKeywords = ["co., ltd", "ltd", "bureau", "exchange", "changer", "restaurant", "cafe", "coffee", "ramen", "hotel", "market", "店", "餐廳", "料理", "咖啡", "拉麵", "燒肉", "居酒屋", "神社", "寺", "公園", "博物館", "飯店", "酒店", "換匯", "銀行", "藥妝", "百貨"]
+        let storeCandidateLine = meaningfulLines.first(where: { line in
+            let lower = line.lowercased()
+            return line.count >= 3 && line.count <= 50 && storeHintKeywords.contains(where: { lower.contains($0) })
+        })
+        let topicFromAuthorHeader = extractTopicFromAuthorLine(in: combinedText)
+        let firstUsefulLine = meaningfulLines.first(where: { $0.count >= 3 }) ?? meaningfulLines.first
+
+        let fallbackCandidate = storeCandidateLine
+            ?? ner.orgs.first(where: { !isNoiseOrganization($0) })
+            ?? topicFromAuthorHeader
+            ?? firstUsefulLine
+
+        let rawTitle = webTitle
+            ?? fallbackCandidate.map { String($0.prefix(60)) }
+            ?? (archivedImages.isEmpty ? (url ?? "未命名收藏") : "照片／截圖收藏")
         let title = cleanSocialTitle(rawTitle)
 
         let originalName = extractOriginalName(from: title + "\n" + String(combinedText.prefix(400)))
-            ?? ner.orgs.first(where: { !["Instagram", "Threads", "TikTok", "YouTube", "Facebook"].contains($0) })
+            ?? storeCandidateLine.flatMap { isLikelyForeignStoreName($0) ? $0 : nil }
+            ?? ner.orgs.first(where: { !isNoiseOrganization($0) })
         let payment = firstRegexMatch(in: combinedText, pattern: #"(?:付款方式|支付方式)[：:]\s*([^\n]+)"#)
             ?? firstRegexMatch(in: combinedText, pattern: #"(只收現金|僅收現金|可刷卡[^\n，,。)）;；]*|支援\s*(?:刷卡|Suica|ICOCA|PayPay|Apple Pay)[^\n，,。)）;；]*)"#)
         let seasonal = firstRegexMatch(in: combinedText, pattern: #"(?:適合季節|限定期間|季節限定|期間限定)[：:]\s*([^\n]+)"#)
@@ -1161,7 +1182,7 @@ actor AIOrganizerService {
             let sentences = cleanBody
                 .components(separatedBy: CharacterSet(charactersIn: "。！？\n"))
                 .map { cleanSocialTitle($0).trimmingCharacters(in: .whitespacesAndNewlines) }
-                .filter { $0.count >= 8 }
+                .filter { $0.count >= 8 && !isScreenshotNoiseLine($0) }
             highlights = Array(sentences.prefix(4))
         }
 
@@ -1280,6 +1301,59 @@ actor AIOrganizerService {
             contacts.append(author)
         }
         return contacts.isEmpty ? nil : contacts.prefix(2).joined(separator: " / ")
+    }
+
+    private func isScreenshotNoiseLine(_ line: String) -> Bool {
+        let trimmed = line.trimmingCharacters(in: .whitespacesAndNewlines)
+        if trimmed.isEmpty || trimmed.hasPrefix("【") { return true }
+        let lower = trimmed.lowercased()
+
+        // 過濾手機狀態列時間（如 14:13, 03:22）與電量／純數字
+        let noiseRegexes = [
+            #"^(?:上午|下午|am|pm)?\s*\d{1,2}:\d{2}(?::\d{2})?$"#,
+            #"^\d{1,4}%?$"#,
+            #"^[\d.,]+\s*[萬千kKmM]?次?(?:瀏覽|觀看|讚|留言|分享|likes?|views?|comments?)$"#,
+            #"^(?:▶|♡|♥|•|·|\||<|>)+[\s\d.,]*$"#,
+            #"^(?:ĐT|TEL|Tel|電話|手機|聯絡方式)[：:\s]+[\d\s+\-()]+$"#,
+            #"^[A-Za-z0-9._-]+\s*(?:>[^0-9\n]{1,25})?\s*\d+\s*(?:秒|分|分鐘|小時|天|週|周|個月|年)(?:前)?$"#,
+            #"^(?:回覆|replying to)\s+[A-Za-z0-9._@-]+$"#
+        ]
+        for pat in noiseRegexes {
+            if trimmed.range(of: pat, options: [.regularExpression, .caseInsensitive]) != nil {
+                return true
+            }
+        }
+
+        let exactUINoise: Set<String> = [
+            "串文", "貼文", "最相關", "最相關 <", "查看動態", "查看動態 >", "回覆", "留言", "分享", "追蹤", "追蹤中", "傳送",
+            "threads", "@ threads", "@threads", "instagram", "tiktok", "facebook", "youtube", "shorts", "reels", "q", "5g", "4g", "lte", "wi-fi"
+        ]
+        if exactUINoise.contains(lower) { return true }
+        return false
+    }
+
+    private func extractTopicFromAuthorLine(in text: String) -> String? {
+        for raw in text.split(separator: "\n").prefix(12) {
+            let line = raw.trimmingCharacters(in: .whitespacesAndNewlines)
+            if let topic = firstRegexMatch(in: line, pattern: #"^[A-Za-z0-9._-]+\s*>\s*([^\d\n]{2,20})\s*\d+\s*(?:小時|分鐘|天)"#) {
+                let clean = topic.trimmingCharacters(in: .whitespacesAndNewlines)
+                if !clean.isEmpty { return clean }
+            }
+        }
+        return nil
+    }
+
+    private func isNoiseOrganization(_ org: String) -> Bool {
+        let lower = org.trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
+        let blocked: Set<String> = ["instagram", "threads", "tiktok", "youtube", "facebook", "twitter", "x", "line", "google"]
+        if blocked.contains(lower) { return true }
+        return isScreenshotNoiseLine(org)
+    }
+
+    private func isLikelyForeignStoreName(_ text: String) -> Bool {
+        let hasASCII = text.range(of: #"[A-Za-z]{3,}"#, options: .regularExpression) != nil
+        let hasCJK = text.range(of: #"[\u4E00-\u9FFF]"#, options: .regularExpression) != nil
+        return hasASCII && !hasCJK && text.count >= 4 && text.count <= 50
     }
 
     private func cleanSocialTitle(_ raw: String) -> String {
